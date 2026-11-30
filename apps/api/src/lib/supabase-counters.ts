@@ -7,10 +7,14 @@ const VOTE_PRIOR_MIN = 2;
 const VOTE_PRIOR_MAX = 8;
 
 const HERO_MAP_TTL_MS = 60 * 60 * 1000;
+const SUPABASE_FETCH_TIMEOUT_MS = 6_000;
+const HERO_MAP_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
 type NameToUuid = Map<string, string>;
 
 let cachedNameToUuid: NameToUuid | null = null;
 let nameToUuidExpiry = 0;
+let heroMapRetryAfter = 0;
+let inFlightHeroMap: Promise<NameToUuid> | null = null;
 
 function getSupabaseConfig() {
   const url = process.env.SUPABASE_URL?.trim();
@@ -29,28 +33,39 @@ function getSupabaseConfig() {
 async function getSupabaseNameToUuid(): Promise<NameToUuid> {
   const now = Date.now();
   if (cachedNameToUuid && now < nameToUuidExpiry) return cachedNameToUuid;
+  if (now < heroMapRetryAfter) return cachedNameToUuid ?? new Map();
+  if (inFlightHeroMap) return inFlightHeroMap;
 
   const config = getSupabaseConfig();
   if (!config) return cachedNameToUuid ?? new Map();
 
-  try {
-    const resp = await fetch(`${config.url}/rest/v1/heroes?select=id,name`, {
-      headers: config.headers,
-      signal: AbortSignal.timeout(2_000)
-    });
-    if (!resp.ok) {
-      console.warn("[supabase-counters] heroes fetch failed:", resp.status);
+  inFlightHeroMap = (async () => {
+    try {
+      const resp = await fetch(`${config.url}/rest/v1/heroes?select=id,name`, {
+        headers: config.headers,
+        signal: AbortSignal.timeout(SUPABASE_FETCH_TIMEOUT_MS)
+      });
+      if (!resp.ok) {
+        console.warn("[supabase-counters] heroes fetch failed:", resp.status);
+        heroMapRetryAfter = Date.now() + HERO_MAP_RETRY_COOLDOWN_MS;
+        return cachedNameToUuid ?? new Map();
+      }
+      const rows = (await resp.json()) as Array<{ id: string; name: string }>;
+      const map: NameToUuid = new Map(rows.map((r) => [r.name.toLowerCase().trim(), r.id]));
+      cachedNameToUuid = map;
+      nameToUuidExpiry = Date.now() + HERO_MAP_TTL_MS;
+      heroMapRetryAfter = 0;
+      return map;
+    } catch (err) {
+      console.warn("[supabase-counters] heroes fetch error:", err);
+      heroMapRetryAfter = Date.now() + HERO_MAP_RETRY_COOLDOWN_MS;
       return cachedNameToUuid ?? new Map();
+    } finally {
+      inFlightHeroMap = null;
     }
-    const rows = (await resp.json()) as Array<{ id: string; name: string }>;
-    const map: NameToUuid = new Map(rows.map((r) => [r.name.toLowerCase().trim(), r.id]));
-    cachedNameToUuid = map;
-    nameToUuidExpiry = now + HERO_MAP_TTL_MS;
-    return map;
-  } catch (err) {
-    console.warn("[supabase-counters] heroes fetch error:", err);
-    return cachedNameToUuid ?? new Map();
-  }
+  })();
+
+  return inFlightHeroMap;
 }
 
 export interface CommunityScoreResult {
@@ -97,7 +112,7 @@ export async function fetchCommunityCounterScores(
   try {
     const resp = await fetch(
       `${config.url}/rest/v1/counter_pick_votes?hero_id=in.(${filterParam})&select=hero_id,counter_hero_id`,
-      { headers: config.headers, signal: AbortSignal.timeout(2_000) }
+      { headers: config.headers, signal: AbortSignal.timeout(SUPABASE_FETCH_TIMEOUT_MS) }
     );
     if (!resp.ok) return empty;
     votes = (await resp.json()) as Array<{ hero_id: string; counter_hero_id: string }>;
