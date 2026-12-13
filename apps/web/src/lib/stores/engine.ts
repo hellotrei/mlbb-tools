@@ -1,6 +1,6 @@
 import { writable } from "svelte/store";
 
-export type RecommendationEngine = "community" | "m7" | "mpl_ph" | "mpl_id" | "msc_2026" | "mpl_id_s18" | "mpl_ph_s18";
+export type RecommendationEngine = "community" | "m7" | "mpl_ph" | "mpl_id" | "msc_2026" | "mpl_id_s18" | "mpl_ph_s18" | "mct_2026";
 export type TournamentEngineUiState = "loading" | "available" | "limited" | "empty" | "error";
 
 export type TournamentEngineStatus = {
@@ -47,3 +47,4 @@ export const mplIdStatus = writable<TournamentEngineStatus>(initialTournamentEng
 export const msc2026Status = writable<TournamentEngineStatus>(initialTournamentEngineStatus);
 export const mplIdS18Status = writable<TournamentEngineStatus>(initialTournamentEngineStatus);
 export const mplPhS18Status = writable<TournamentEngineStatus>(initialTournamentEngineStatus);
+export const mct2026Status = writable<TournamentEngineStatus>(initialTournamentEngineStatus);

@@ -12,6 +12,7 @@
     msc2026Status,
     mplIdS18Status,
     mplPhS18Status,
+    mct2026Status,
     type RecommendationEngine,
     type TournamentEngineStatus
   } from "$lib/stores/engine";
@@ -165,6 +166,13 @@
       dataSource: "MSC 2026 Group & Knockout",
       topInsight: "International championship draft patterns reveal global counter-strategies.",
       engineSlug: "msc-2026"
+    },
+    {
+      status: "LIVE",
+      title: "MCT SEA 2026 Meta Tracker",
+      dataSource: "MCT SEA 2026 Group & Knockout",
+      topInsight: "Southeast Asian championship drafts expose regional pick priorities and ban targets.",
+      engineSlug: "mct-2026"
     }
   ] as const;
 
@@ -245,7 +253,8 @@
     mpl_ph: $mplPhStatus,
     msc_2026: $msc2026Status,
     mpl_id_s18: $mplIdS18Status,
-    mpl_ph_s18: $mplPhS18Status
+    mpl_ph_s18: $mplPhS18Status,
+    mct_2026: $mct2026Status
   } satisfies Record<RecommendationEngine, TournamentEngineStatus>;
 
   $: engineChoices = TOURNAMENT_ENGINE_LIST.map((cfg) => {

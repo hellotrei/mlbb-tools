@@ -19,6 +19,7 @@
     msc2026Status,
     mplIdS18Status,
     mplPhS18Status,
+    mct2026Status,
     type RecommendationEngine,
     type TournamentEngineStatus
   } from "$lib/stores/engine";
@@ -211,7 +212,8 @@
     mpl_ph: $mplPhStatus,
     msc_2026: $msc2026Status,
     mpl_id_s18: $mplIdS18Status,
-    mpl_ph_s18: $mplPhS18Status
+    mpl_ph_s18: $mplPhS18Status,
+    mct_2026: $mct2026Status
   } satisfies Record<RecommendationEngine, TournamentEngineStatus>;
 
   $: engineChoices = TOURNAMENT_ENGINE_LIST.map((cfg) => {

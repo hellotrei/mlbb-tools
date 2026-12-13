@@ -56,6 +56,7 @@ import { analyzeMplPhDraft, getMplPhHeroCounters, getMplPhHeroList, getMplPhHero
 import { analyzeMplPhS18Draft, getMplPhS18HeroCounters, getMplPhS18HeroList, getMplPhS18HeroProfile, getMplPhS18PostmatchIntelligence, getMplPhS18Status, matchupMplPhS18Draft } from "./lib/mpl-ph-s18-engine";
 import { analyzeCommunityDraft, getCommunityHeroCounters, getCommunityHeroList, getCommunityHeroProfile, getCommunityPostmatchIntelligence, getCommunityStatus, matchupCommunityDraft } from "./lib/community-engine-wrapper";
 import { analyzeMsc2026Draft, getMsc2026HeroCounters, getMsc2026HeroList, getMsc2026HeroProfile, getMsc2026PostmatchIntelligence, getMsc2026Status, matchupMsc2026Draft } from "./lib/msc-2026-engine";
+import { analyzeMct2026Draft, getMct2026HeroCounters, getMct2026HeroList, getMct2026HeroProfile, getMct2026PostmatchIntelligence, getMct2026Status, matchupMct2026Draft } from "./lib/mct-2026-engine";
 import { fetchCommunityCounterScores } from "./lib/supabase-counters";
 import {
   buildPlayoffBracketView,
@@ -16432,6 +16433,18 @@ registerTournamentRoutes({
   getPostmatchIntelligence: getMsc2026PostmatchIntelligence
 });
 
+registerTournamentRoutes({
+  slug: "mct-2026",
+  label: "MCT SEA 2026",
+  getStatus: getMct2026Status,
+  getHeroList: getMct2026HeroList,
+  getHeroCounters: getMct2026HeroCounters,
+  getHeroProfile: getMct2026HeroProfile,
+  analyzeDraft: analyzeMct2026Draft,
+  matchupDraft: matchupMct2026Draft,
+  getPostmatchIntelligence: getMct2026PostmatchIntelligence
+});
+
 export default app;
 export const vercelHandler = handle(app);
 
@@ -16475,6 +16488,7 @@ if (process.env.API_EMBEDDED_SERVER !== "0") {
         getMplPhS18HeroList(),
         getM7HeroList(),
         getMsc2026HeroList(),
+        getMct2026HeroList(),
         getCommunityHeroList(),
         loadConsensusPrior()
       ]).then((results) => {

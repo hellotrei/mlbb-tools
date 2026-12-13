@@ -15,6 +15,7 @@
     msc2026Status,
     mplIdS18Status,
     mplPhS18Status,
+    mct2026Status,
     resolveTournamentEngineStatus
   } from "$lib/stores/engine";
 
@@ -37,6 +38,7 @@
     else if (id === "msc_2026") msc2026Status.set(resolved);
     else if (id === "mpl_id_s18") mplIdS18Status.set(resolved);
     else if (id === "mpl_ph_s18") mplPhS18Status.set(resolved);
+    else if (id === "mct_2026") mct2026Status.set(resolved);
   };
 
   const fetchTournamentStatus = async (id: TournamentEngineId, statusPath: string, label: string) => {
@@ -98,7 +100,8 @@
     mpl_ph: $mplPhStatus,
     msc_2026: $msc2026Status,
     mpl_id_s18: $mplIdS18Status,
-    mpl_ph_s18: $mplPhS18Status
+    mpl_ph_s18: $mplPhS18Status,
+    mct_2026: $mct2026Status
   };
 
   function isSelectableTournamentStatus(status: { state: string }) {
@@ -135,8 +138,9 @@
     if (newEngine === "msc_2026" && !isSelectableTournamentStatus($msc2026Status)) return;
     if (newEngine === "mpl_id_s18" && !isSelectableTournamentStatus($mplIdS18Status)) return;
     if (newEngine === "mpl_ph_s18" && !isSelectableTournamentStatus($mplPhS18Status)) return;
+    if (newEngine === "mct_2026" && !isSelectableTournamentStatus($mct2026Status)) return;
     if (newEngine === $engine) return;
-    engine.set(newEngine as "community" | "m7" | "mpl_ph" | "mpl_id" | "msc_2026" | "mpl_id_s18" | "mpl_ph_s18");
+    engine.set(newEngine as "community" | "m7" | "mpl_ph" | "mpl_id" | "msc_2026" | "mpl_id_s18" | "mpl_ph_s18" | "mct_2026");
     void goto("/hero-tier");
   }
 </script>

@@ -32,7 +32,29 @@ if (pages.length === 0) {
 const token = fs.existsSync(tokenFile) ? fs.readFileSync(tokenFile, "utf8").trim() : "";
 
 // Mirrors normalizeHeroToken() in apps/api/src/lib/tournament-engine.ts
-const HERO_ALIASES = {};
+// KEEP IN SYNC with HERO_ALIASES there — an empty map here reports false "dropped maps".
+const HERO_ALIASES = {
+  arlot: "arlott",
+  guin: "guinevere",
+  lapu: "lapu-lapu",
+  luo: "luo-yi",
+  yuzhong: "yu-zhong",
+  yz: "yu-zhong",
+  pove: "phoveus",
+  xb: "x-borg",
+  esme: "esmeralda",
+  mino: "minotaur",
+  paq: "paquito",
+  paqu: "paquito",
+  zx: "zhuxin",
+  obsi: "obsidia",
+  rafa: "rafaela",
+  khu: "khufra",
+  bene: "benedetta",
+  nova: "novaria",
+  haya: "hayabusa",
+  mathil: "mathilda"
+};
 function normalizeHeroToken(input) {
   const key = input.toLowerCase().trim();
   return (HERO_ALIASES[key] ?? key)

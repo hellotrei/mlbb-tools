@@ -99,6 +99,18 @@ export const TOURNAMENT_ENGINES: Record<TournamentEngineId, TournamentEngineConf
     counterBasePath: "/counters/mpl-ph-s18",
     analyzePath: "/draft/mpl-ph-s18/analyze",
     matchupPath: "/draft/mpl-ph-s18/matchup"
+  },
+  mct_2026: {
+    id: "mct_2026",
+    label: "MCT SEA 2026",
+    shortLabel: "MCT SEA",
+    pathSlug: "mct-2026",
+    statusPath: "/draft/mct-2026/status",
+    statsPath: "/stats/mct-2026",
+    tierPath: "/tier/mct-2026",
+    counterBasePath: "/counters/mct-2026",
+    analyzePath: "/draft/mct-2026/analyze",
+    matchupPath: "/draft/mct-2026/matchup"
   }
 };
 

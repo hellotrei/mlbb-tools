@@ -40,6 +40,13 @@ export const TOURNAMENT_ENGINE_CONFIG = {
       "MPL/Philippines/Season_18/Regular_Season",
       "MPL/Philippines/Season_18/Playoffs"
     ] as const
+  },
+  mct_2026: {
+    engineId: "mct_2026",
+    pages: [
+      "MCT/2026/Southeast_Asia/Group_Stage",
+      "MCT/2026/Southeast_Asia/Knockout_Stage"
+    ] as const
   }
 } as const;
 
