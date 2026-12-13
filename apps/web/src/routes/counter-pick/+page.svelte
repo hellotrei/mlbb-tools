@@ -1,9 +1,25 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { HeroAvatar, Skeleton } from "@mlbb/ui";
   import { apiUrl } from "$lib/api";
-  import { engine } from "$lib/stores/engine";
-  import { tournamentEngineConfig } from "$lib/tournament-engines";
-  import { fetchTierData } from "$lib/tournament-engines";
+  import {
+    engine,
+    communityStatus,
+    m7Status,
+    mplIdStatus,
+    mplPhStatus,
+    msc2026Status,
+    mplIdS18Status,
+    mplPhS18Status,
+    type RecommendationEngine,
+    type TournamentEngineStatus
+  } from "$lib/stores/engine";
+  import {
+    TOURNAMENT_ENGINE_LIST,
+    tournamentEngineConfig,
+    tournamentEngineStatusTag,
+    fetchTierData
+  } from "$lib/tournament-engines";
   import {
     LANES,
     ROLES,
@@ -18,7 +34,16 @@
     rolePrimary: string;
     roleSecondary?: string | null;
     lanes: string[];
+    specialities?: string[];
     imageKey: string;
+  };
+
+  type MatchupDetail = {
+    enemyMlid: number;
+    scorePct: number;
+    matches: number;
+    wins: number;
+    sameLaneMatches: number;
   };
 
   type Recommendation = {
@@ -27,7 +52,8 @@
     displayScore: number;
     tier?: string;
     countersAgainst?: number[];
-    communityVotes?: number;
+    matchups: MatchupDetail[];
+    totalMatches: number;
   };
 
   export let data: {
@@ -51,23 +77,95 @@
     jungle: "/filters/jungle.webp"
   };
 
+  const TIER_RANK: Record<string, number> = {
+    SS: 6,
+    S: 5,
+    A: 4,
+    B: 3,
+    C: 2,
+    D: 1
+  };
+
+  const TIER_WEIGHTS: Record<string, number> = {
+    SS: 1.0,
+    S: 0.83,
+    A: 0.5,
+    B: 0.17,
+    C: 0,
+    D: 0
+  };
+
   let enemyRoleFilter = "";
   let enemyLaneFilter = "";
   let enemySearchQuery = "";
+  let searchInputEl: HTMLInputElement | null = null;
 
+  let mobileTab: "pick" | "feed" = "pick";
+  let resultLaneFilter = "";
+  let resultSort: "score" | "tier" = "score";
+  let expandedMlid: number | null = null;
+  let showBackToTop = false;
 
   let loading = false;
   let error = "";
   let recommendations: Recommendation[] = [];
   let selectedEnemyMlids: number[] = [];
-  let communityVoteCount = 0;
   let analyzeTimer: ReturnType<typeof setTimeout> | null = null;
   let analyzeAbortController: AbortController | null = null;
+  let lastAnalyzedEngine: RecommendationEngine = $engine;
 
   const heroMap = new Map(data.heroes.map((hero) => [hero.mlid, hero]));
 
+  onMount(() => {
+    const onScroll = () => {
+      showBackToTop = window.scrollY > 420;
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      if (analyzeTimer) clearTimeout(analyzeTimer);
+      analyzeAbortController?.abort();
+    };
+  });
+
+  $: statusMap = {
+    community: $communityStatus,
+    m7: $m7Status,
+    mpl_id: $mplIdStatus,
+    mpl_ph: $mplPhStatus,
+    msc_2026: $msc2026Status,
+    mpl_id_s18: $mplIdS18Status,
+    mpl_ph_s18: $mplPhS18Status
+  } satisfies Record<RecommendationEngine, TournamentEngineStatus>;
+
+  $: engineChoices = TOURNAMENT_ENGINE_LIST.map((cfg) => {
+    const status = statusMap[cfg.id];
+    const selectable =
+      cfg.id === "community" ||
+      status.state === "available" ||
+      status.state === "limited";
+    const tag = cfg.id === "community" ? "Live" : tournamentEngineStatusTag(status);
+    return {
+      id: cfg.id,
+      shortLabel: cfg.shortLabel,
+      label: `${cfg.shortLabel} · ${tag}`,
+      selectable
+    };
+  });
+
+  $: if ($engine !== lastAnalyzedEngine) {
+    lastAnalyzedEngine = $engine;
+    if (selectedEnemyMlids.length > 0) {
+      scheduleAnalyze(40);
+    }
+  }
+
   $: selectedEnemySet = new Set(selectedEnemyMlids);
-  $: selectedEnemies = selectedEnemyMlids.map((mlid) => heroMap.get(mlid)).filter((hero): hero is Hero => Boolean(hero));
+  $: selectedEnemies = selectedEnemyMlids
+    .map((mlid) => heroMap.get(mlid))
+    .filter((hero): hero is Hero => Boolean(hero));
+
+  $: hasPickerFilter = Boolean(enemyRoleFilter || enemyLaneFilter || enemySearchQuery.trim());
 
   $: filteredEnemyHeroes = data.heroes.filter((hero) => {
     if (enemyRoleFilter && !heroRoles(hero).includes(enemyRoleFilter)) return false;
@@ -80,22 +178,49 @@
     .map((row) => {
       const hero = heroMap.get(row.mlid);
       if (!hero) return null;
-      const counters = (row.countersAgainst ?? [])
-        .map((enemyMlid) => heroMap.get(enemyMlid)?.name)
-        .filter((name): name is string => Boolean(name));
+      const matchups = row.matchups
+        .map((m) => {
+          const enemy = heroMap.get(m.enemyMlid);
+          return enemy ? { ...m, enemy } : null;
+        })
+        .filter((item): item is MatchupDetail & { enemy: Hero } => Boolean(item));
       return {
         row,
         hero,
-        countersText: counters.length > 0 ? counters.join(", ") : selectedEnemies.map((enemy) => enemy.name).slice(0, 2).join(", ")
+        matchups
       };
     })
     .filter((item): item is NonNullable<typeof item> => Boolean(item));
 
-  $: topScore = recommendations.length > 0 ? recommendations[0].displayScore : null;
+  $: laneCounts = LANES.reduce(
+    (acc, lane) => {
+      acc[lane] = recommendationCards.filter((item) => item.hero.lanes.includes(lane)).length;
+      return acc;
+    },
+    {} as Record<string, number>
+  );
 
-  function scheduleAnalyze(delay = 160) {
+  $: visibleRecommendations = (() => {
+    const filtered = resultLaneFilter
+      ? recommendationCards.filter((item) => item.hero.lanes.includes(resultLaneFilter))
+      : recommendationCards;
+
+    if (resultSort === "tier") {
+      return [...filtered].sort((a, b) => {
+        const tierDiff = (TIER_RANK[b.row.tier ?? ""] ?? 0) - (TIER_RANK[a.row.tier ?? ""] ?? 0);
+        if (tierDiff !== 0) return tierDiff;
+        return b.row.displayScore - a.row.displayScore;
+      });
+    }
+    return filtered;
+  })();
+
+  $: topRecommendation = recommendationCards[0] ?? null;
+
+  function scheduleAnalyze(delay = 140) {
     if (analyzeTimer) clearTimeout(analyzeTimer);
     if (selectedEnemyMlids.length === 0) {
+      analyzeAbortController?.abort();
       loading = false;
       recommendations = [];
       error = "";
@@ -111,6 +236,11 @@
     error = "";
     if (selectedEnemySet.has(mlid)) {
       selectedEnemyMlids = selectedEnemyMlids.filter((value) => value !== mlid);
+      if (selectedEnemyMlids.length === 0) {
+        mobileTab = "pick";
+        resultLaneFilter = "";
+        expandedMlid = null;
+      }
       scheduleAnalyze();
       return;
     }
@@ -121,7 +251,10 @@
     }
 
     selectedEnemyMlids = [...selectedEnemyMlids, mlid];
-    enemySearchQuery = "";
+    if (enemySearchQuery) {
+      enemySearchQuery = "";
+      searchInputEl?.blur();
+    }
     scheduleAnalyze();
   }
 
@@ -129,23 +262,65 @@
     selectedEnemyMlids = [];
     recommendations = [];
     error = "";
+    mobileTab = "pick";
+    resultLaneFilter = "";
+    expandedMlid = null;
   }
 
+  function resetPickerFilters() {
+    enemyRoleFilter = "";
+    enemyLaneFilter = "";
+    enemySearchQuery = "";
+  }
 
+  function openFeed() {
+    mobileTab = "feed";
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function openPicker() {
+    mobileTab = "pick";
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function scrollToTop() {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function toggleCardExpand(mlid: number) {
+    expandedMlid = expandedMlid === mlid ? null : mlid;
+  }
+
+  function handleEngineSelect(event: Event) {
+    const next = (event.currentTarget as HTMLSelectElement).value as RecommendationEngine;
+    const option = engineChoices.find((item) => item.id === next);
+    if (!option?.selectable || next === $engine) return;
+    engine.set(next);
+  }
 
   async function analyzeTournament(enemyMlids: number[], controller: AbortController, eng: string) {
-    type M7CounterItem = { enemyMlid: number; score: number; matches: number; wins: number; sameLaneMatches: number; protectionBans: number };
+    type CounterItem = {
+      enemyMlid: number;
+      score: number;
+      matches: number;
+      wins: number;
+      sameLaneMatches: number;
+      protectionBans: number;
+    };
+
     const config = tournamentEngineConfig(eng);
     const counterBasePath = config?.counterBasePath ?? null;
     if (!counterBasePath) return [];
 
     const [tierData, counterResults] = await Promise.all([
       fetchTierData(eng, controller.signal).catch(() => null),
-      Promise.all(enemyMlids.map((enemyMlid) =>
-        fetch(apiUrl(`${counterBasePath}/${enemyMlid}`), { signal: controller.signal }).then(
-          (r) => r.json() as Promise<{ items: M7CounterItem[] }>
+      Promise.all(
+        enemyMlids.map((enemyMlid) =>
+          fetch(apiUrl(`${counterBasePath}/${enemyMlid}`), { signal: controller.signal }).then(
+            (r) => r.json() as Promise<{ items: CounterItem[] }>
+          )
         )
-      )),
+      )
     ]);
 
     const tierMap = new Map<number, string>();
@@ -155,30 +330,55 @@
       }
     }
 
-    const TIER_WEIGHTS: Record<string, number> = { SS: 1.0, S: 0.83, A: 0.5, B: 0.17, C: 0, D: 0 };
+    const scoreSumByMlid = new Map<number, number>();
+    const totalMatchesByMlid = new Map<number, number>();
+    const matchupsByMlid = new Map<number, MatchupDetail[]>();
 
-    const scoreByMlid = new Map<number, number>();
-    const countByMlid = new Map<number, number>();
-    for (const result of counterResults) {
+    counterResults.forEach((result, idx) => {
+      const targetEnemyMlid = enemyMlids[idx];
       for (const item of result.items ?? []) {
-        const prev = scoreByMlid.get(item.enemyMlid) ?? 0;
-        const prevCount = countByMlid.get(item.enemyMlid) ?? 0;
-        scoreByMlid.set(item.enemyMlid, prev + item.score);
-        countByMlid.set(item.enemyMlid, prevCount + 1);
+        const itemNorm =
+          item.score > 1 ? Math.min(1, item.score / 100) : Math.max(0, Math.min(1, item.score));
+        scoreSumByMlid.set(item.enemyMlid, (scoreSumByMlid.get(item.enemyMlid) ?? 0) + itemNorm);
+        totalMatchesByMlid.set(
+          item.enemyMlid,
+          (totalMatchesByMlid.get(item.enemyMlid) ?? 0) + (item.matches ?? 0)
+        );
+        const list = matchupsByMlid.get(item.enemyMlid) ?? [];
+        list.push({
+          enemyMlid: targetEnemyMlid,
+          scorePct: Math.round(itemNorm * 100),
+          matches: item.matches ?? 0,
+          wins: item.wins ?? 0,
+          sameLaneMatches: item.sameLaneMatches ?? 0
+        });
+        matchupsByMlid.set(item.enemyMlid, list);
       }
-    }
+    });
 
-    const merged: Recommendation[] = Array.from(scoreByMlid.entries())
-      .filter(([mlid]) => !new Set(enemyMlids).has(mlid))
-      .map(([mlid, counterScore]) => {
+    const selectedSet = new Set(enemyMlids);
+    const enemyCount = Math.max(1, enemyMlids.length);
+
+    const merged: Recommendation[] = Array.from(scoreSumByMlid.entries())
+      .filter(([mlid]) => !selectedSet.has(mlid))
+      .map(([mlid, scoreSum]) => {
         const tier = tierMap.get(mlid);
         const tierWeight = TIER_WEIGHTS[tier ?? "D"] ?? 0;
-        const normalizedCounter = counterScore / 100;
-        const displayScore = Math.round((normalizedCounter * 0.7 + tierWeight * 0.3) * 100);
-        return { mlid, score: counterScore, displayScore, tier };
+        const avgCounter = scoreSum / enemyCount;
+        const displayScore = Math.min(100, Math.round((avgCounter * 0.7 + tierWeight * 0.3) * 100));
+        const matchups = (matchupsByMlid.get(mlid) ?? []).sort((a, b) => b.scorePct - a.scorePct);
+        return {
+          mlid,
+          score: Math.round(avgCounter * 100),
+          displayScore,
+          tier,
+          countersAgainst: matchups.map((m) => m.enemyMlid),
+          matchups,
+          totalMatches: totalMatchesByMlid.get(mlid) ?? 0
+        };
       })
       .sort((a, b) => b.displayScore - a.displayScore)
-      .slice(0, 20);
+      .slice(0, 36);
 
     return merged;
   }
@@ -198,10 +398,8 @@
     error = "";
 
     try {
-      // All engines now use the same GET /counters/${slug}/${mlid} pattern
       const merged = await analyzeTournament(selectedEnemyMlids, controller, $engine);
       recommendations = merged;
-      communityVoteCount = 0;
       if (recommendations.length === 0) {
         error = `No ${tournamentEngineConfig($engine)?.shortLabel ?? "Community"} counter data for selected heroes.`;
       }
@@ -219,572 +417,1519 @@
 </script>
 
 <section class="counter-root">
-  <header class="head">
-    <h1 class="page-title title">Draft Arena Counter Lab</h1>
-  </header>
-
-  <div class="layout">
-    <section class="panel left-panel">
-      <div class="panel-head">
-        <div>
-          <h2>Select Enemy Heroes (1-5)</h2>
-          <p>Pick enemy heroes first, then the right panel updates automatically.</p>
-        </div>
-        <button class="clear-btn" on:click={clearSelection} disabled={selectedEnemyMlids.length === 0}>
-          Clear ({selectedEnemyMlids.length})
+  <!-- Mobile Sticky Command Dock (visible < 1024px) -->
+  <div class="mobile-dock">
+    <div class="dock-top">
+      <div class="mode-tabs" role="tablist" aria-label="Counter Lab View">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileTab === "pick"}
+          class="mode-tab"
+          class:active={mobileTab === "pick"}
+          on:click={openPicker}
+        >
+          Pick Enemy <span class="tab-badge">{selectedEnemyMlids.length}/5</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileTab === "feed"}
+          class="mode-tab"
+          class:active={mobileTab === "feed"}
+          disabled={selectedEnemyMlids.length === 0 && recommendationCards.length === 0}
+          on:click={openFeed}
+        >
+          Counters
+          {#if loading}
+            <span class="tab-badge">…</span>
+          {:else if recommendationCards.length > 0}
+            <span class="tab-badge">{recommendationCards.length}</span>
+          {/if}
         </button>
       </div>
 
-      <div class="filter-wrap">
-        <section class="filter-group filter-panel">
-          <small>Enemy Role</small>
-          <div class="icon-row role-row">
-            {#each ROLES as role}
-              <button class:selected={enemyRoleFilter === role} on:click={() => (enemyRoleFilter = enemyRoleFilter === role ? "" : role)}>
-                <img src={ROLE_ICON_PATHS[role]} alt={roleLabel(role)} loading="lazy" />
-              </button>
-            {/each}
-          </div>
-        </section>
+      <label class="engine-select-wrap">
+        <span class="sr-only">Data engine</span>
+        <select class="engine-select" value={$engine} on:change={handleEngineSelect}>
+          {#each engineChoices as choice}
+            <option value={choice.id} disabled={!choice.selectable}>
+              {choice.label}
+            </option>
+          {/each}
+        </select>
+      </label>
+    </div>
 
-        <section class="filter-group filter-panel">
-          <small>Enemy Lane</small>
-          <div class="icon-row lane-row">
-            {#each LANES as lane}
-              <button class:selected={enemyLaneFilter === lane} on:click={() => (enemyLaneFilter = enemyLaneFilter === lane ? "" : lane)}>
-                <img src={LANE_ICON_PATHS[lane]} alt={laneLabel(lane)} loading="lazy" />
+    {#if selectedEnemies.length > 0}
+      <div class="dock-enemies">
+        <div class="dock-enemies-scroll">
+          {#each selectedEnemies as hero (hero.mlid)}
+            <button
+              type="button"
+              class="enemy-pill"
+              on:click={() => toggleEnemyHero(hero.mlid)}
+              aria-label={`Remove ${hero.name}`}
+            >
+              <HeroAvatar imageKey={hero.imageKey} name={hero.name} size={22} />
+              <span>{hero.name}</span>
+              <span class="pill-x" aria-hidden="true">×</span>
+            </button>
+          {/each}
+          {#if selectedEnemies.length < 5 && mobileTab === "feed"}
+            <button type="button" class="enemy-add-pill" on:click={openPicker}>
+              + Enemy
+            </button>
+          {/if}
+        </div>
+        <button type="button" class="dock-clear" on:click={clearSelection}>Clear</button>
+      </div>
+    {/if}
+
+    {#if mobileTab === "feed" && recommendationCards.length > 0}
+      <div class="dock-feed-filters">
+        <div class="lane-pills" role="group" aria-label="Filter counter picks by lane">
+          <button
+            type="button"
+            class="lane-pill"
+            class:active={resultLaneFilter === ""}
+            on:click={() => (resultLaneFilter = "")}
+          >
+            All <span>{recommendationCards.length}</span>
+          </button>
+          {#each LANES as lane}
+            {#if laneCounts[lane] > 0}
+              <button
+                type="button"
+                class="lane-pill"
+                class:active={resultLaneFilter === lane}
+                on:click={() => (resultLaneFilter = resultLaneFilter === lane ? "" : lane)}
+              >
+                <img src={LANE_ICON_PATHS[lane]} alt="" />
+                <span>{lane.toUpperCase()}</span>
+                <span class="lane-count">{laneCounts[lane]}</span>
               </button>
-            {/each}
-          </div>
-        </section>
+            {/if}
+          {/each}
+        </div>
+
+        <button
+          type="button"
+          class="sort-pill"
+          on:click={() => (resultSort = resultSort === "score" ? "tier" : "score")}
+          aria-label="Toggle sort order"
+        >
+          {resultSort === "score" ? "Best" : "Tier"}
+        </button>
+      </div>
+    {/if}
+  </div>
+
+  <!-- Desktop Header -->
+  <header class="desktop-head">
+    <div>
+      <h1 class="page-title title">Draft Arena Counter Lab</h1>
+      <p class="head-sub">Pick 1–5 enemy heroes to get ranked counter picks with lane fit and matchup proof.</p>
+    </div>
+    <div class="desktop-head-actions">
+      <label class="engine-select-wrap">
+        <span class="sr-only">Data engine</span>
+        <select class="engine-select" value={$engine} on:change={handleEngineSelect}>
+          {#each engineChoices as choice}
+            <option value={choice.id} disabled={!choice.selectable}>
+              {choice.label}
+            </option>
+          {/each}
+        </select>
+      </label>
+      <button
+        type="button"
+        class="clear-btn"
+        on:click={clearSelection}
+        disabled={selectedEnemyMlids.length === 0}
+      >
+        Clear ({selectedEnemyMlids.length}/5)
+      </button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <!-- Left Column / Mobile "pick" tab -->
+    <section class="panel left-panel" class:mobile-hidden={mobileTab !== "pick"}>
+      <div class="panel-head desktop-only">
+        <div>
+          <h2>Select Enemy Heroes (1–5)</h2>
+          <p>Tap enemy picks to update counter feed instantly.</p>
+        </div>
       </div>
 
-      <div class="enemy-search-wrap">
-        <input
-          class="enemy-search"
-          type="search"
-          placeholder="Search hero..."
-          bind:value={enemySearchQuery}
-          autocomplete="off"
-          spellcheck="false"
-        />
-        {#if enemySearchQuery}
-          <button class="enemy-search-clear" on:click={() => (enemySearchQuery = "")} aria-label="Clear search">✕</button>
+      <div class="search-row">
+        <div class="enemy-search-wrap">
+          <input
+            bind:this={searchInputEl}
+            class="enemy-search"
+            type="search"
+            placeholder="Search enemy hero…"
+            bind:value={enemySearchQuery}
+            autocomplete="off"
+            spellcheck="false"
+          />
+          {#if enemySearchQuery}
+            <button
+              type="button"
+              class="enemy-search-clear"
+              on:click={() => (enemySearchQuery = "")}
+              aria-label="Clear search"
+            >
+              ✕
+            </button>
+          {/if}
+        </div>
+        {#if hasPickerFilter}
+          <button type="button" class="filter-reset-btn" on:click={resetPickerFilters}>
+            Reset
+          </button>
         {/if}
       </div>
 
+      <!-- Compact horizontal swipeable Role + Lane filter strip -->
+      <div class="filter-strip" aria-label="Filter enemy heroes">
+        {#each ROLES as role}
+          <button
+            type="button"
+            class="filter-chip"
+            class:selected={enemyRoleFilter === role}
+            on:click={() => (enemyRoleFilter = enemyRoleFilter === role ? "" : role)}
+            title={roleLabel(role)}
+            aria-label={`Filter role ${roleLabel(role)}`}
+            aria-pressed={enemyRoleFilter === role}
+          >
+            <img src={ROLE_ICON_PATHS[role]} alt="" loading="lazy" />
+            <span>{roleLabel(role)}</span>
+          </button>
+        {/each}
+        <span class="filter-divider" aria-hidden="true"></span>
+        {#each LANES as lane}
+          <button
+            type="button"
+            class="filter-chip"
+            class:selected={enemyLaneFilter === lane}
+            on:click={() => (enemyLaneFilter = enemyLaneFilter === lane ? "" : lane)}
+            title={laneLabel(lane)}
+            aria-label={`Filter lane ${laneLabel(lane)}`}
+            aria-pressed={enemyLaneFilter === lane}
+          >
+            <img src={LANE_ICON_PATHS[lane]} alt="" loading="lazy" />
+            <span>{lane.toUpperCase()}</span>
+          </button>
+        {/each}
+      </div>
+
       {#if selectedEnemies.length > 0}
-        <div class="selected-strip">
-          {#each selectedEnemies as hero}
-            <button class="selected-chip" on:click={() => toggleEnemyHero(hero.mlid)}>
-              <HeroAvatar imageKey={hero.imageKey} name={hero.name} size={26} />
+        <div class="selected-strip desktop-only">
+          {#each selectedEnemies as hero (hero.mlid)}
+            <button type="button" class="selected-chip" on:click={() => toggleEnemyHero(hero.mlid)}>
+              <HeroAvatar imageKey={hero.imageKey} name={hero.name} size={24} />
               <span>{hero.name}</span>
+              <span class="chip-x" aria-hidden="true">×</span>
             </button>
           {/each}
         </div>
       {/if}
 
-      <div class="hero-grid">
-        {#each filteredEnemyHeroes as hero}
-          <button
-            class="hero-card"
-            class:selected={selectedEnemySet.has(hero.mlid)}
-            on:click={() => toggleEnemyHero(hero.mlid)}
-            disabled={!selectedEnemySet.has(hero.mlid) && selectedEnemyMlids.length >= 5}
-          >
-            <HeroAvatar imageKey={hero.imageKey} name={hero.name} size={40} />
-            <span>{hero.name}</span>
-          </button>
-        {/each}
-      </div>
-    </section>
-
-    <section class="panel right-panel">
-      <div class="panel-head rec-head">
-        <div>
-          <h2>Recommended Counter Picks</h2>
-          <p>Higher score means stronger counter impact for selected enemy setup.</p>
-        </div>
-        {#if topScore !== null}
-          <div class="score-pill">Confidence {topScore}%</div>
-        {/if}
-      </div>
-
-
-
-      {#if error}
-        <p class="error">{error}</p>
-      {/if}
-
-      {#if loading}
-        <Skeleton height="380px" />
-      {:else if recommendationCards.length > 0}
-        <div class="rec-list">
-          {#each recommendationCards as item}
-            <article class="rec-row">
-              <div class="hero-side">
-                <HeroAvatar imageKey={item.hero.imageKey} name={item.hero.name} size={50} />
-                <div class="hero-meta">
-                  <div class="hero-name-row">
-                    <strong>{item.hero.name}</strong>
-                    <span class="score">{item.row.displayScore}%</span>
-                  </div>
-                  <p>
-                    Role: {roleLabel(item.hero.rolePrimary)}
-                    {#if item.hero.roleSecondary}
-                      , {roleLabel(item.hero.roleSecondary)}
-                    {/if}
-                  </p>
-                  <p>Lane: {item.hero.lanes.map((lane) => laneLabel(lane)).join(" | ")}</p>
-                  <p class="counters">Counters: {item.countersText || "Mixed enemy setup"}</p>
-                </div>
-              </div>
-
-              {#if item.row.tier}
-                <span class="tier" data-tier={item.row.tier}>Tier {item.row.tier}</span>
+      {#if filteredEnemyHeroes.length > 0}
+        <div class="hero-grid">
+          {#each filteredEnemyHeroes as hero (hero.mlid)}
+            {@const pickIndex = selectedEnemyMlids.indexOf(hero.mlid)}
+            <button
+              type="button"
+              class="hero-card"
+              class:selected={pickIndex !== -1}
+              on:click={() => toggleEnemyHero(hero.mlid)}
+              disabled={pickIndex === -1 && selectedEnemyMlids.length >= 5}
+              aria-pressed={pickIndex !== -1}
+            >
+              {#if pickIndex !== -1}
+                <span class="pick-slot" aria-hidden="true">{pickIndex + 1}</span>
               {/if}
-            </article>
+              <HeroAvatar imageKey={hero.imageKey} name={hero.name} size={42} />
+              <span class="hero-name">{hero.name}</span>
+            </button>
           {/each}
         </div>
       {:else}
         <div class="empty">
-          <p>Select enemy heroes to see counter recommendations.</p>
+          <p>No heroes match your filter.</p>
+          <button type="button" class="empty-action" on:click={resetPickerFilters}>
+            Reset filters
+          </button>
+        </div>
+      {/if}
+    </section>
+
+    <!-- Right Column / Mobile "feed" tab (Doom-Scroll Counter Feed) -->
+    <section class="panel right-panel" class:mobile-hidden={mobileTab !== "feed"}>
+      <div class="feed-sticky-head desktop-only">
+        <div class="panel-head rec-head">
+          <div>
+            <h2>Counter Feed</h2>
+            <p>Ranked counter picks for your selected enemy lineup.</p>
+          </div>
+          {#if topRecommendation}
+            <div class="score-pill">Top {topRecommendation.row.displayScore}%</div>
+          {/if}
+        </div>
+
+        {#if recommendationCards.length > 0}
+          <div class="desktop-feed-filters">
+            <div class="lane-pills" role="group" aria-label="Filter counter picks by lane">
+              <button
+                type="button"
+                class="lane-pill"
+                class:active={resultLaneFilter === ""}
+                on:click={() => (resultLaneFilter = "")}
+              >
+                All <span>{recommendationCards.length}</span>
+              </button>
+              {#each LANES as lane}
+                {#if laneCounts[lane] > 0}
+                  <button
+                    type="button"
+                    class="lane-pill"
+                    class:active={resultLaneFilter === lane}
+                    on:click={() => (resultLaneFilter = resultLaneFilter === lane ? "" : lane)}
+                  >
+                    <img src={LANE_ICON_PATHS[lane]} alt="" />
+                    <span>{lane.toUpperCase()}</span>
+                    <span class="lane-count">{laneCounts[lane]}</span>
+                  </button>
+                {/if}
+              {/each}
+            </div>
+            <button
+              type="button"
+              class="sort-pill"
+              on:click={() => (resultSort = resultSort === "score" ? "tier" : "score")}
+            >
+              Sort: {resultSort === "score" ? "Best" : "Tier"}
+            </button>
+          </div>
+        {/if}
+      </div>
+
+      {#if error}
+        <p class="error" role="alert">{error}</p>
+      {/if}
+
+      {#if loading}
+        <div class="skeleton-stack">
+          <Skeleton height="104px" />
+          <Skeleton height="104px" />
+          <Skeleton height="104px" />
+          <Skeleton height="104px" />
+        </div>
+      {:else if visibleRecommendations.length > 0}
+        <div class="rec-list">
+          {#each visibleRecommendations as item, index (item.hero.mlid)}
+            {@const isExpanded = expandedMlid === item.hero.mlid}
+            {@const isTop = index === 0}
+            <article class="feed-card" class:top-pick={isTop} class:expanded={isExpanded}>
+              <button
+                type="button"
+                class="feed-card-trigger"
+                aria-expanded={isExpanded}
+                on:click={() => toggleCardExpand(item.hero.mlid)}
+              >
+                <div class="feed-card-main">
+                  <div class="feed-identity">
+                    <span class="rank-badge" class:rank-top={isTop}>#{index + 1}</span>
+                    <HeroAvatar imageKey={item.hero.imageKey} name={item.hero.name} size={50} />
+                    <div class="hero-meta">
+                      <div class="hero-name-row">
+                        <strong>{item.hero.name}</strong>
+                      </div>
+                      <p class="hero-sub">
+                        {roleLabel(item.hero.rolePrimary)}{#if item.hero.roleSecondary}/{roleLabel(item.hero.roleSecondary)}{/if}
+                        · {item.hero.lanes.map((lane) => lane.toUpperCase()).join(" / ")}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div class="feed-metrics">
+                    <span class="score-badge" class:high={item.row.displayScore >= 75}>
+                      {item.row.displayScore}%
+                    </span>
+                    {#if item.row.tier}
+                      <span class="tier" data-tier={item.row.tier}>{item.row.tier}</span>
+                    {/if}
+                  </div>
+                </div>
+
+                <div class="power-track" aria-hidden="true">
+                  <div class="power-fill" style={`width:${item.row.displayScore}%`}></div>
+                </div>
+
+                <div class="matchup-proof">
+                  <div class="vs-chips">
+                    <span class="vs-label">Counters</span>
+                    {#each item.matchups.slice(0, 3) as matchup (matchup.enemyMlid)}
+                      <span class="vs-chip">
+                        <HeroAvatar imageKey={matchup.enemy.imageKey} name={matchup.enemy.name} size={18} />
+                        <span>{matchup.enemy.name}</span>
+                      </span>
+                    {/each}
+                    {#if item.matchups.length > 3}
+                      <span class="vs-more">+{item.matchups.length - 3}</span>
+                    {/if}
+                  </div>
+                  <span class="coverage-meta">
+                    {#if selectedEnemies.length > 1}
+                      {item.matchups.length}/{selectedEnemies.length} enemies
+                    {:else if item.row.totalMatches > 0}
+                      {item.row.totalMatches} matches
+                    {/if}
+                    <span class="chevron" aria-hidden="true">{isExpanded ? "▲" : "▼"}</span>
+                  </span>
+                </div>
+              </button>
+
+              {#if isExpanded}
+                <div class="feed-drawer">
+                  <div class="drawer-breakdown">
+                    {#each item.matchups as matchup (matchup.enemyMlid)}
+                      <div class="breakdown-row">
+                        <div class="breakdown-enemy">
+                          <HeroAvatar imageKey={matchup.enemy.imageKey} name={matchup.enemy.name} size={22} />
+                          <span>vs {matchup.enemy.name}</span>
+                        </div>
+                        <div class="breakdown-stats">
+                          <div class="mini-bar" aria-hidden="true">
+                            <div class="mini-bar-fill" style={`width:${matchup.scorePct}%`}></div>
+                          </div>
+                          <span class="breakdown-pct">{matchup.scorePct}%</span>
+                          {#if matchup.matches > 0}
+                            <span class="breakdown-matches">
+                              {matchup.matches}m{#if matchup.wins > 0} · {matchup.wins}w{/if}
+                            </span>
+                          {/if}
+                        </div>
+                      </div>
+                    {/each}
+                  </div>
+
+                  <div class="drawer-footer">
+                    {#if item.hero.specialities && item.hero.specialities.length > 0}
+                      <div class="spec-tags">
+                        {#each item.hero.specialities as spec}
+                          <span class="spec-tag">{spec}</span>
+                        {/each}
+                      </div>
+                    {/if}
+                    <a class="draft-link" href="/draft-master">Open Draft Room →</a>
+                  </div>
+                </div>
+              {/if}
+            </article>
+          {/each}
+        </div>
+      {:else if recommendationCards.length > 0 && resultLaneFilter}
+        <div class="empty">
+          <p>No counter picks found for {laneLabel(resultLaneFilter)}.</p>
+          <button type="button" class="empty-action" on:click={() => (resultLaneFilter = "")}>
+            Show all lanes
+          </button>
+        </div>
+      {:else}
+        <div class="empty">
+          <p>Select 1–5 enemy heroes to start scrolling counter picks.</p>
+          <button type="button" class="empty-action mobile-only-inline" on:click={openPicker}>
+            Pick Enemy Heroes
+          </button>
         </div>
       {/if}
     </section>
   </div>
+
+  <!-- Floating Mobile CTA Pill on Pick Tab -->
+  {#if mobileTab === "pick" && selectedEnemyMlids.length > 0}
+    <button type="button" class="floating-cta" on:click={openFeed}>
+      <span class="cta-left">
+        {#if topRecommendation}
+          <HeroAvatar imageKey={topRecommendation.hero.imageKey} name={topRecommendation.hero.name} size={28} />
+        {/if}
+        <span class="cta-text">
+          {#if loading}
+            Analyzing {selectedEnemyMlids.length} {selectedEnemyMlids.length === 1 ? "enemy" : "enemies"}…
+          {:else if recommendationCards.length > 0}
+            {recommendationCards.length} Counters Ready · Top {topRecommendation?.hero.name} ({topRecommendation?.row.displayScore}%)
+          {:else}
+            View Counter Feed
+          {/if}
+        </span>
+      </span>
+      <span class="cta-arrow" aria-hidden="true">→</span>
+    </button>
+  {/if}
+
+  <!-- Floating Back-to-Top Pill on Mobile Feed Tab -->
+  {#if mobileTab === "feed" && showBackToTop}
+    <button type="button" class="back-to-top" on:click={scrollToTop} aria-label="Scroll back to top">
+      ↑ Top
+    </button>
+  {/if}
 </section>
 
 <style>
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* Mobile-first base: clean edge-to-edge layout, single window scroll (no nested scroll traps) */
   .counter-root {
-    border: 1px solid rgba(132, 176, 244, 0.16);
-    border-radius: 28px;
-    padding: clamp(16px, 2vw, 24px);
-    background: rgba(16, 30, 54, 0.66);
-    box-shadow: inset 0 1px 0 rgba(209, 232, 255, 0.05), 0 18px 40px rgba(0, 0, 0, 0.28);
-    backdrop-filter: blur(8px);
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    padding-bottom: 84px;
   }
 
-  .head {
+  .desktop-head,
+  .desktop-only {
+    display: none;
+  }
+
+  .mobile-dock {
+    position: sticky;
+    top: 57px;
+    z-index: 30;
     display: grid;
-    gap: 7px;
-    margin-bottom: 14px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    width: 100%;
+    max-width: 100%;
+    padding: 8px 0 10px;
+    margin: 0 0 10px;
+    background: rgba(2, 7, 18, 0.94);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid rgba(0, 229, 255, 0.2);
   }
 
-  .title {
-    margin-bottom: 0;
-    line-height: 1.06;
-    text-shadow: 0 0 15px rgba(72, 238, 255, 0.22);
+  .dock-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .mode-tabs {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    flex: 1;
+    min-width: 0;
+    padding: 3px;
+    border-radius: 12px;
+    background: var(--p-navy);
+    border: 1px solid rgba(0, 229, 255, 0.22);
+    gap: 3px;
+  }
+
+  .mode-tab {
+    border: none;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--muted);
+    min-width: 0;
+    min-height: 40px;
+    padding: 6px 5px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .mode-tab.active {
+    background: rgba(0, 123, 255, 0.28);
+    color: var(--p-text);
+    box-shadow: inset 0 0 0 1px rgba(0, 229, 255, 0.45);
+  }
+
+  .mode-tab:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .tab-badge {
+    font-size: 0.68rem;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(0, 229, 255, 0.14);
+    color: var(--p-ice);
+    font-weight: 700;
+  }
+
+  .engine-select-wrap {
+    flex-shrink: 0;
+  }
+
+  .engine-select {
+    min-height: 44px;
+    max-width: 108px;
+    border-radius: 11px;
+    border: 1px solid rgba(0, 229, 255, 0.3);
+    background: var(--p-navy);
+    color: var(--p-text);
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 6px 6px;
+  }
+
+  .dock-enemies {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .dock-enemies-scroll {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    flex: 1;
+    min-width: 0;
+    scrollbar-width: none;
+    padding-bottom: 1px;
+  }
+
+  .dock-enemies-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .enemy-pill,
+  .enemy-add-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 4px 9px 4px 5px;
+    border-radius: 999px;
+    border: 1px solid rgba(0, 229, 255, 0.34);
+    background: rgba(6, 23, 46, 0.92);
+    color: var(--p-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .enemy-add-pill {
+    padding: 4px 10px;
+    border-style: dashed;
+    color: var(--p-ice);
+  }
+
+  .pill-x {
+    color: var(--muted);
+    font-size: 0.85rem;
+    line-height: 1;
+  }
+
+  .dock-clear {
+    min-height: 36px;
+    padding: 4px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 130, 130, 0.32);
+    background: rgba(120, 32, 44, 0.42);
+    color: #ffd7da;
+    font-size: 0.74rem;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  .dock-feed-filters {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .lane-pills {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    flex: 1;
+    min-width: 0;
+    scrollbar-width: none;
+  }
+
+  .lane-pills::-webkit-scrollbar {
+    display: none;
+  }
+
+  .lane-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 36px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(0, 229, 255, 0.2);
+    background: rgba(6, 23, 46, 0.72);
+    color: var(--muted);
+    font-size: 0.72rem;
+    font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .lane-pill img {
+    width: 15px;
+    height: 15px;
+    object-fit: contain;
+  }
+
+  .lane-pill.active {
+    border-color: var(--p-cyan);
+    background: rgba(0, 123, 255, 0.28);
+    color: var(--p-text);
+  }
+
+  .lane-count {
+    color: var(--p-ice);
+    font-size: 0.68rem;
+  }
+
+  .sort-pill {
+    min-height: 36px;
+    padding: 5px 11px;
+    border-radius: 10px;
+    border: 1px solid rgba(0, 229, 255, 0.28);
+    background: var(--p-navy);
+    color: var(--p-ice);
+    font-size: 0.72rem;
+    font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .layout {
     display: grid;
-    grid-template-columns: 1.18fr 1fr;
-    gap: 14px;
-    align-items: start;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
   }
 
   .panel {
-    border: 1px solid rgba(132, 176, 244, 0.17);
-    border-radius: 20px;
-    background: rgba(16, 29, 52, 0.72);
-    padding: 13px;
-    box-shadow: inset 0 1px 0 rgba(209, 232, 255, 0.05);
+    min-width: 0;
   }
 
-  .panel-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 9px;
-    margin-bottom: 10px;
+  .mobile-hidden {
+    display: none;
   }
 
-  .panel-head h2 {
-    font-size: 1.2rem;
-    margin-bottom: 2px;
-  }
-
-  .panel-head p {
-    color: #9db6d8;
-    font-size: 0.82rem;
-    line-height: 1.33;
-  }
-
-  .clear-btn {
-    border: 1px solid rgba(255, 170, 170, 0.28);
-    background: rgba(130, 46, 58, 0.45);
-    color: #ffd5d7;
-    border-radius: 11px;
-    padding: 8px 11px;
-    font-weight: 600;
-    white-space: nowrap;
-    font-size: 0.8rem;
-  }
-
-  .clear-btn:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
-  }
-
-  .filter-wrap {
-    display: grid;
-    display: block;
-    color: #a2bad9;
-    font-size: 0.68rem;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    font-weight: 700;
-    margin-bottom: 5px;
-  }
-
-  .filter-wrap {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-    margin-bottom: 9px;
-  }
-
-  .filter-panel {
-    border: 1px solid rgba(116, 160, 226, 0.18);
-    border-radius: 11px;
-    background: rgba(18, 34, 58, 0.58);
-    padding: 10px;
-  }
-
-  .filter-panel small {
-    display: block;
-    margin-bottom: 8px;
-  }
-
-  .icon-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .icon-row button {
-    border: 1px solid rgba(138, 180, 255, 0.15);
-    background: rgba(40, 53, 75, 0.9);
-    color: #d6e7ff;
-    min-width: 36px;
-    min-height: 40px;
-    border-radius: 9px;
-    padding: 6px 8px;
+  .search-row {
     display: flex;
     align-items: center;
-    justify-content: center;
-    font-weight: 600;
-    font-size: 0.78rem;
-    box-shadow: inset 0 1px 0 rgba(193, 220, 255, 0.08);
-    transition: border-color 150ms ease-out, background 150ms ease-out, transform 100ms ease-out;
-  }
-
-  .icon-row button:active {
-    transform: scale(0.93);
-  }
-
-  .icon-row button img {
-    width: 18px;
-    height: 18px;
-    object-fit: contain;
-    opacity: 0.95;
-    display: block;
-  }
-
-  .icon-row button.selected {
-    border-color: rgba(48, 221, 255, 0.42);
-    background: rgba(42, 73, 116, 0.78);
-    box-shadow: inset 0 0 0 1px rgba(48, 221, 255, 0.32), 0 0 0 2px rgba(48, 221, 255, 0.1);
+    gap: 8px;
+    margin-bottom: 10px;
   }
 
   .enemy-search-wrap {
     position: relative;
-    margin-bottom: 9px;
+    flex: 1;
+    min-width: 0;
   }
 
   .enemy-search {
     width: 100%;
-    border: 1px solid rgba(132, 176, 244, 0.2);
-    border-radius: 10px;
-    background: rgba(19, 36, 62, 0.7);
-    color: #dbeaff;
-    padding: 8px 36px 8px 12px;
-    font-size: 0.88rem;
+    min-height: 44px;
+    border: 1px solid rgba(0, 229, 255, 0.26);
+    border-radius: 12px;
+    background: var(--p-navy);
+    color: var(--p-text);
+    padding: 10px 38px 10px 14px;
+    font-size: 16px;
     outline: none;
-    box-sizing: border-box;
-    transition: border-color 0.15s;
   }
 
-  .enemy-search::placeholder { color: #5e7ca0; }
+  .enemy-search::placeholder {
+    color: var(--muted);
+  }
 
   .enemy-search:focus {
-    border-color: rgba(72, 162, 255, 0.45);
-    background: rgba(22, 42, 72, 0.8);
+    border-color: var(--p-cyan);
+    box-shadow: 0 0 0 3px rgba(0, 229, 255, 0.14);
   }
 
-  .enemy-search::-webkit-search-cancel-button { display: none; }
+  .enemy-search::-webkit-search-cancel-button {
+    display: none;
+  }
 
   .enemy-search-clear {
     position: absolute;
-    right: 8px;
+    right: 6px;
     top: 50%;
     transform: translateY(-50%);
+    min-width: 34px;
+    min-height: 34px;
     border: none;
     background: transparent;
-    color: #6a8db5;
-    font-size: 0.72rem;
+    color: var(--muted);
+    font-size: 0.85rem;
     padding: 4px;
-    cursor: pointer;
-    line-height: 1;
-  }
-
-  .enemy-search-clear:hover { color: #dbeaff; }
-
-  .selected-strip {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 7px;
-    margin-bottom: 9px;
-  }
-
-  .selected-chip {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    padding: 4px 8px 4px 5px;
-    border-radius: 999px;
-    border: 1px solid rgba(121, 189, 248, 0.32);
-    background: rgba(31, 63, 102, 0.7);
-    color: #dcecff;
-    font-weight: 600;
-    font-size: 0.76rem;
+    justify-content: center;
   }
 
+  .filter-reset-btn {
+    min-height: 44px;
+    padding: 8px 12px;
+    border-radius: 12px;
+    border: 1px solid rgba(0, 229, 255, 0.3);
+    background: rgba(6, 23, 46, 0.85);
+    color: var(--p-ice);
+    font-size: 0.78rem;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  .filter-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    margin-bottom: 10px;
+    scrollbar-width: none;
+  }
+
+  .filter-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  .filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 40px;
+    padding: 6px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(0, 229, 255, 0.18);
+    background: rgba(6, 23, 46, 0.76);
+    color: #c7def5;
+    font-size: 0.72rem;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .filter-chip img {
+    width: 17px;
+    height: 17px;
+    object-fit: contain;
+  }
+
+  .filter-chip.selected {
+    border-color: var(--p-cyan);
+    background: rgba(0, 123, 255, 0.3);
+    color: var(--p-text);
+    box-shadow: inset 0 0 0 1px rgba(0, 229, 255, 0.3);
+  }
+
+  .filter-divider {
+    width: 1px;
+    height: 22px;
+    background: rgba(0, 229, 255, 0.24);
+    flex-shrink: 0;
+  }
+
+  /* Natural document flow on mobile: NO max-height, NO overflow-y */
   .hero-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(58px, 1fr));
-    gap: 6px;
-    max-height: 560px;
-    overflow-y: auto;
-    padding-right: 4px;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 7px;
   }
 
   .hero-card {
-    border: 1px solid rgba(129, 172, 239, 0.14);
-    background: rgba(28, 42, 65, 0.72);
-    border-radius: 9px;
-    padding: 6px 4px;
-    display: grid;
-    justify-items: center;
-    gap: 3px;
+    position: relative;
+    border: 1px solid rgba(0, 229, 255, 0.14);
+    background: rgba(6, 23, 46, 0.72);
+    border-radius: 11px;
+    padding: 7px 3px 6px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
     text-align: center;
-    min-height: 72px;
+    min-height: 76px;
+    transition: border-color 140ms ease, background 140ms ease, transform 90ms ease;
   }
 
-  .hero-card span {
-    font-size: 0.58rem;
-    line-height: 1.1;
-    color: #dcecff;
+  .hero-card:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+
+  .hero-card.selected {
+    border-color: var(--p-cyan);
+    background: rgba(0, 123, 255, 0.26);
+    box-shadow: inset 0 0 0 1px rgba(0, 229, 255, 0.35);
+  }
+
+  .hero-card:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+
+  .pick-slot {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 17px;
+    height: 17px;
+    border-radius: 999px;
+    background: var(--p-cyan);
+    color: var(--p-bg);
+    font-size: 0.65rem;
+    font-weight: 800;
+    display: grid;
+    place-items: center;
+    z-index: 2;
+  }
+
+  .hero-name {
+    font-size: 0.62rem;
+    line-height: 1.15;
+    color: var(--p-text);
     display: -webkit-box;
     -webkit-line-clamp: 2;
     line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+    word-break: break-word;
   }
 
-  .hero-card.selected {
-    border-color: rgba(59, 219, 255, 0.42);
-    background: rgba(42, 70, 112, 0.84);
-    box-shadow: inset 0 0 0 1px rgba(59, 219, 255, 0.22);
-  }
-
-  .hero-card:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-
-  .rec-head {
-    margin-bottom: 8px;
-  }
-
-  .score-pill {
-    border: 1px solid rgba(121, 189, 248, 0.33);
-    background: rgba(31, 63, 102, 0.74);
-    color: #dcecff;
-    border-radius: 999px;
-    padding: 5px 9px;
-    font-size: 0.75rem;
-    font-weight: 700;
-    white-space: nowrap;
-  }
-
-
-
+  /* Doom-scroll Counter Feed: pure vertical document flow */
   .rec-list {
     display: grid;
-    gap: 8px;
-    max-height: 620px;
-    overflow-y: auto;
-    padding-right: 4px;
+    gap: 10px;
   }
 
-  .rec-row {
-    border: 1px solid rgba(132, 176, 244, 0.14);
-    border-radius: 12px;
-    background: rgba(30, 44, 67, 0.72);
-    padding: 9px;
+  .skeleton-stack {
+    display: grid;
+    gap: 10px;
+  }
+
+  .feed-card {
+    border: 1px solid rgba(0, 229, 255, 0.18);
+    border-radius: 16px;
+    background: rgba(6, 23, 46, 0.8);
+    overflow: hidden;
+    transition: border-color 160ms ease, background 160ms ease;
+  }
+
+  .feed-card.top-pick {
+    border-color: rgba(0, 229, 255, 0.5);
+    background: rgba(6, 23, 46, 0.96);
+    box-shadow: 0 6px 24px rgba(0, 123, 255, 0.18);
+  }
+
+  .feed-card.expanded {
+    border-color: rgba(90, 247, 255, 0.55);
+  }
+
+  .feed-card-trigger {
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: inherit;
+    padding: 12px;
+    text-align: left;
+    display: grid;
+    gap: 9px;
+    border-radius: 0;
+  }
+
+  .feed-card-trigger:focus {
+    box-shadow: none;
+  }
+
+  .feed-card-main {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
+    min-width: 0;
   }
 
-  .hero-side {
+  .feed-identity {
     display: flex;
     align-items: center;
     gap: 9px;
     min-width: 0;
+    flex: 1;
+  }
+
+  .rank-badge {
+    font-size: 0.72rem;
+    font-weight: 800;
+    color: var(--muted);
+    min-width: 24px;
+    text-align: center;
+    flex-shrink: 0;
+  }
+
+  .rank-badge.rank-top {
+    color: var(--p-cyan);
   }
 
   .hero-meta {
     display: grid;
-    gap: 1px;
+    gap: 2px;
     min-width: 0;
   }
 
   .hero-name-row {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
+    min-width: 0;
   }
 
   .hero-name-row strong {
-    font-size: 0.98rem;
-  }
-
-  .score {
-    border: 1px solid rgba(196, 218, 246, 0.4);
-    border-radius: 999px;
-    padding: 1px 7px;
+    font-size: 1rem;
     font-weight: 700;
-    font-size: 0.72rem;
-    color: #eaf4ff;
+    color: var(--p-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
-  .hero-meta p {
-    margin: 0;
-    color: #bed0ea;
-    font-size: 0.78rem;
-    line-height: 1.2;
+  .hero-sub {
+    font-size: 0.76rem;
+    color: #9ec8e6;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
-  .hero-meta .counters {
-    color: #9ed8ff;
+  .feed-metrics {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .score-badge {
+    border-radius: 999px;
+    padding: 4px 9px;
+    font-size: 0.8rem;
+    font-weight: 800;
+    border: 1px solid rgba(0, 229, 255, 0.34);
+    background: rgba(0, 71, 199, 0.32);
+    color: var(--p-text);
+    white-space: nowrap;
+  }
+
+  .score-badge.high {
+    border-color: var(--p-cyan);
+    background: rgba(0, 229, 255, 0.16);
+    color: var(--p-ice);
   }
 
   .tier {
-    border-radius: 9px;
-    padding: 5px 7px;
-    font-size: 0.72rem;
-    font-weight: 700;
-    border: 1px solid transparent;
-    color: #0f1c2d;
+    border-radius: 8px;
+    padding: 4px 8px;
+    font-size: 0.74rem;
+    font-weight: 800;
+    color: #020712;
     white-space: nowrap;
   }
 
   .tier[data-tier="SS"],
   .tier[data-tier="S"] {
-    background: rgba(160, 227, 126, 0.86);
-    border-color: rgba(160, 227, 126, 0.9);
+    background: #8be87c;
   }
 
   .tier[data-tier="A"],
   .tier[data-tier="B"] {
-    background: rgba(111, 188, 255, 0.84);
-    border-color: rgba(111, 188, 255, 0.9);
+    background: #5af7ff;
   }
 
   .tier[data-tier="C"],
   .tier[data-tier="D"] {
-    background: rgba(183, 137, 255, 0.82);
-    border-color: rgba(183, 137, 255, 0.88);
+    background: #b794ff;
   }
 
-  .empty {
-    border: 1px dashed rgba(132, 176, 244, 0.2);
-    border-radius: 12px;
-    padding: 16px;
-    color: #9eb7d8;
-    text-align: center;
+  .power-track {
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(2, 7, 18, 0.8);
+    overflow: hidden;
+  }
+
+  .power-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--p-blue), var(--p-cyan));
+  }
+
+  .matchup-proof {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .vs-chips {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .vs-label {
+    font-size: 0.72rem;
+    color: var(--muted);
     font-weight: 600;
   }
 
+  .vs-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px 2px 3px;
+    border-radius: 999px;
+    background: rgba(2, 7, 18, 0.62);
+    border: 1px solid rgba(0, 229, 255, 0.16);
+    color: #cfe6fb;
+    font-size: 0.71rem;
+    font-weight: 600;
+  }
+
+  .vs-more {
+    font-size: 0.7rem;
+    color: var(--p-ice);
+    font-weight: 700;
+  }
+
+  .coverage-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.72rem;
+    color: #9ec8e6;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .chevron {
+    font-size: 0.62rem;
+    color: var(--muted);
+  }
+
+  .feed-drawer {
+    border-top: 1px solid rgba(0, 229, 255, 0.16);
+    background: rgba(2, 7, 18, 0.56);
+    padding: 11px 12px;
+    display: grid;
+    gap: 10px;
+  }
+
+  .drawer-breakdown {
+    display: grid;
+    gap: 7px;
+  }
+
+  .breakdown-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .breakdown-enemy {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--p-text);
+    min-width: 0;
+  }
+
+  .breakdown-stats {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .mini-bar {
+    width: 64px;
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(110, 168, 196, 0.2);
+    overflow: hidden;
+  }
+
+  .mini-bar-fill {
+    height: 100%;
+    background: var(--p-cyan);
+    border-radius: 999px;
+  }
+
+  .breakdown-pct {
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: var(--p-ice);
+    min-width: 34px;
+    text-align: right;
+  }
+
+  .breakdown-matches {
+    font-size: 0.7rem;
+    color: var(--muted);
+    min-width: 44px;
+    text-align: right;
+  }
+
+  .drawer-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .spec-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .spec-tag {
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(0, 229, 255, 0.22);
+    background: rgba(6, 23, 46, 0.8);
+    color: #c2e3ff;
+    font-size: 0.69rem;
+    font-weight: 600;
+  }
+
+  .draft-link {
+    margin-left: auto;
+    padding: 6px 11px;
+    border-radius: 9px;
+    border: 1px solid rgba(0, 229, 255, 0.34);
+    background: rgba(0, 123, 255, 0.22);
+    color: var(--p-ice);
+    font-size: 0.74rem;
+    font-weight: 700;
+  }
+
+  .empty {
+    border: 1px dashed rgba(0, 229, 255, 0.24);
+    border-radius: 16px;
+    padding: 24px 16px;
+    color: #a9cbe8;
+    text-align: center;
+    display: grid;
+    gap: 10px;
+    justify-items: center;
+    font-weight: 600;
+  }
+
+  .empty-action {
+    min-height: 40px;
+    padding: 8px 14px;
+    border-radius: 10px;
+    border: 1px solid rgba(0, 229, 255, 0.38);
+    background: rgba(0, 123, 255, 0.24);
+    color: var(--p-text);
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+
   .error {
-    color: #ffc0c0;
+    color: #ffc2c2;
     margin: 0 0 10px;
-    font-size: 0.86rem;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 130, 130, 0.35);
+    background: rgba(120, 32, 44, 0.35);
+    font-size: 0.84rem;
   }
 
-  @media (max-width: 1200px) {
-    .layout {
-      grid-template-columns: minmax(0, 1fr);
-    }
+  /* Floating mobile CTA above bottom nav (60px height) */
+  .floating-cta {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: calc(68px + env(safe-area-inset-bottom));
+    z-index: 40;
+    min-height: 48px;
+    padding: 8px 14px;
+    border-radius: 14px;
+    border: 1px solid var(--p-cyan);
+    background: rgba(6, 23, 46, 0.96);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55), 0 0 18px rgba(0, 229, 255, 0.22);
+    color: var(--p-text);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
 
+  .cta-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+
+  .cta-text {
+    font-size: 0.82rem;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cta-arrow {
+    font-size: 1rem;
+    font-weight: 800;
+    color: var(--p-cyan);
+    flex-shrink: 0;
+  }
+
+  .back-to-top {
+    position: fixed;
+    right: 14px;
+    bottom: calc(70px + env(safe-area-inset-bottom));
+    z-index: 40;
+    min-height: 40px;
+    padding: 8px 13px;
+    border-radius: 999px;
+    border: 1px solid rgba(0, 229, 255, 0.45);
+    background: rgba(6, 23, 46, 0.95);
+    color: var(--p-ice);
+    font-size: 0.76rem;
+    font-weight: 700;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  }
+
+  @media (min-width: 560px) and (max-width: 1023px) {
     .hero-grid {
-      max-height: 400px;
-    }
-
-    .rec-list {
-      max-height: 440px;
+      grid-template-columns: repeat(auto-fill, minmax(66px, 1fr));
     }
   }
 
-  @media (max-width: 768px) {
-    .icon-row {
-      gap: 7px;
+  /* Desktop 2-column layout (>= 1024px) */
+  @media (min-width: 1024px) {
+    .counter-root {
+      border: 1px solid rgba(0, 229, 255, 0.2);
+      border-radius: 24px;
+      padding: 20px;
+      background: rgba(6, 23, 46, 0.48);
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.3);
     }
 
-    .icon-row button {
-      flex: 1;
-      min-width: 0;
+    .mobile-dock,
+    .floating-cta,
+    .back-to-top,
+    .mobile-only-inline {
+      display: none;
+    }
+
+    .desktop-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+
+    .title {
+      margin-bottom: 4px;
+      line-height: 1.08;
+    }
+
+    .head-sub {
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+
+    .desktop-head-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .engine-select {
+      max-width: none;
+      font-size: 0.82rem;
+      padding: 8px 12px;
+    }
+
+    .clear-btn {
       min-height: 44px;
-      padding: 10px 6px;
+      border: 1px solid rgba(255, 130, 130, 0.3);
+      background: rgba(120, 32, 44, 0.44);
+      color: #ffd7da;
+      border-radius: 11px;
+      padding: 8px 14px;
+      font-weight: 700;
+      font-size: 0.82rem;
+      white-space: nowrap;
     }
 
-    .icon-row button img {
-      width: 20px;
-      height: 20px;
-    }
-  }
-
-  @media (max-width: 700px) {
-
-
-    .filter-wrap {
-      grid-template-columns: minmax(0, 1fr);
+    .clear-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
     }
 
-    .hero-grid {
-      grid-template-columns: repeat(auto-fill, minmax(52px, 1fr));
+    .desktop-only {
+      display: block;
     }
 
-    .hero-card {
-      min-height: 68px;
-      padding: 6px 4px;
+    .mobile-hidden {
+      display: block;
     }
 
-    .hero-card span {
-      font-size: 0.56rem;
+    .layout {
+      grid-template-columns: minmax(360px, 1.05fr) minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
     }
 
-    .rec-row {
-      align-items: flex-start;
+    .panel {
+      border: 1px solid rgba(0, 229, 255, 0.18);
+      border-radius: 18px;
+      background: rgba(6, 23, 46, 0.65);
+      padding: 14px;
+    }
+
+    .left-panel {
+      position: sticky;
+      top: 18px;
+      max-height: calc(100vh - 36px);
+      display: flex;
       flex-direction: column;
     }
 
-    .tier {
-      align-self: flex-end;
+    .panel-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .panel-head h2 {
+      font-size: 1.12rem;
+      margin-bottom: 2px;
+    }
+
+    .panel-head p {
+      color: var(--muted);
+      font-size: 0.8rem;
+    }
+
+    .enemy-search {
+      font-size: 0.88rem;
+      min-height: 40px;
+      padding: 8px 34px 8px 12px;
+    }
+
+    .selected-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+
+    .selected-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 9px 4px 4px;
+      border-radius: 999px;
+      border: 1px solid rgba(0, 229, 255, 0.34);
+      background: rgba(0, 71, 199, 0.28);
+      color: var(--p-text);
+      font-size: 0.76rem;
+      font-weight: 600;
+    }
+
+    .chip-x {
+      color: var(--muted);
+    }
+
+    .hero-grid {
+      grid-template-columns: repeat(auto-fill, minmax(60px, 1fr));
+      flex: 1;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+
+    .hero-card {
+      min-height: 72px;
+    }
+
+    .feed-sticky-head {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      background: rgba(6, 23, 46, 0.96);
+      padding-bottom: 10px;
+      margin-bottom: 10px;
+      border-bottom: 1px solid rgba(0, 229, 255, 0.14);
+    }
+
+    .desktop-feed-filters {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .score-pill {
+      border: 1px solid rgba(0, 229, 255, 0.36);
+      background: rgba(0, 71, 199, 0.32);
+      color: var(--p-ice);
+      border-radius: 999px;
+      padding: 5px 11px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .hero-card,
+    .feed-card {
+      transition: none;
     }
   }
 </style>
