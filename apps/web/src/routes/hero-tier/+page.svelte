@@ -1,5 +1,6 @@
 <script lang="ts">
   import { browser } from "$app/environment";
+  import { page } from "$app/stores";
   import { onMount } from "svelte";
   import { HeroAvatar, Skeleton } from "@mlbb/ui";
   import {
@@ -173,8 +174,23 @@
   let showBackToTop = false;
   let activeAbortController: AbortController | null = null;
   let lastFetchedEngine: RecommendationEngine | null = null;
+  let appliedHeroParam = "";
 
   const heroMap = new Map(data.heroes.map((hero) => [hero.mlid, hero]));
+
+  $: heroParam = $page.url.searchParams.get("hero") ?? "";
+  $: if (heroParam && heroParam !== appliedHeroParam) {
+    appliedHeroParam = heroParam;
+    const mlid = Number(heroParam);
+    const targetHero = Number.isInteger(mlid) ? heroMap.get(mlid) : undefined;
+    if (targetHero) {
+      searchQuery = targetHero.name;
+      filterRole = "";
+      filterLane = "";
+      filterTier = "";
+      expandedMlid = targetHero.mlid;
+    }
+  }
 
   onMount(() => {
     didMount = true;
@@ -250,7 +266,12 @@
       }
 
       normalizedTiers = buildNormalizedMap(rawBuckets, eng);
-      expandedMlid = null;
+      if (expandedMlid !== null) {
+        const stillPresent = TIER_ORDER.some((tier) =>
+          normalizedTiers[tier].some((row) => row.mlid === expandedMlid)
+        );
+        if (!stillPresent) expandedMlid = null;
+      }
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       fetchError = "Could not refresh tier list for the selected engine.";
@@ -328,6 +349,7 @@
     else next.delete("role");
     if (filterLane) next.set("lane", filterLane);
     else next.delete("lane");
+    if (!searchQuery.trim()) next.delete("hero");
     const qs = next.toString();
     const targetUrl = qs ? `/hero-tier?${qs}` : "/hero-tier";
     window.history.replaceState(null, "", targetUrl);
@@ -388,7 +410,7 @@
           <button
             type="button"
             class="search-clear"
-            on:click={() => (searchQuery = "")}
+            on:click={() => { searchQuery = ""; syncUrlFilters(); }}
             aria-label="Clear search"
           >
             ✕
@@ -491,7 +513,7 @@
             <button
               type="button"
               class="search-clear"
-              on:click={() => (searchQuery = "")}
+              on:click={() => { searchQuery = ""; syncUrlFilters(); }}
               aria-label="Clear search"
             >
               ✕
@@ -715,9 +737,9 @@
                     </div>
 
                     <div class="drawer-actions">
-                      <a class="drawer-link" href="/hero-statistics">Stats</a>
-                      <a class="drawer-link" href="/counter-pick">Counter →</a>
-                      <a class="drawer-link drawer-link--accent" href="/draft-master">Draft Room →</a>
+                      <a class="drawer-link" href={`/hero-statistics?hero=${item.mlid}`}>Stats</a>
+                      <a class="drawer-link" href={`/counter-pick?hero=${item.mlid}`}>Counter →</a>
+                      <a class="drawer-link drawer-link--accent" href={`/draft-master?hero=${item.mlid}`}>Draft Room →</a>
                     </div>
                   </div>
                 {/if}

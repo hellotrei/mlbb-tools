@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { browser } from "$app/environment";
+  import { page } from "$app/stores";
   import { onMount } from "svelte";
   import { HeroAvatar, Skeleton } from "@mlbb/ui";
   import { apiUrl } from "$lib/api";
@@ -113,8 +115,29 @@
   let analyzeTimer: ReturnType<typeof setTimeout> | null = null;
   let analyzeAbortController: AbortController | null = null;
   let lastAnalyzedEngine: RecommendationEngine = $engine;
+  let appliedHeroParam = "";
 
   const heroMap = new Map(data.heroes.map((hero) => [hero.mlid, hero]));
+
+  $: heroParam = $page.url.searchParams.get("hero") ?? "";
+  $: if (browser && heroParam && heroParam !== appliedHeroParam) {
+    appliedHeroParam = heroParam;
+    const parsed = Array.from(
+      new Set(
+        heroParam
+          .split(",")
+          .map((part) => Number(part.trim()))
+          .filter((mlid) => Number.isInteger(mlid) && heroMap.has(mlid))
+      )
+    ).slice(0, 5);
+    if (parsed.length > 0) {
+      selectedEnemyMlids = parsed;
+      mobileTab = "feed";
+      resultLaneFilter = "";
+      expandedMlid = null;
+      scheduleAnalyze(0);
+    }
+  }
 
   onMount(() => {
     const onScroll = () => {
@@ -232,8 +255,18 @@
     }, delay);
   }
 
+  function clearHeroQueryParam() {
+    if (!browser) return;
+    const next = new URLSearchParams(window.location.search);
+    if (!next.has("hero")) return;
+    next.delete("hero");
+    const qs = next.toString();
+    window.history.replaceState(null, "", qs ? `/counter-pick?${qs}` : "/counter-pick");
+  }
+
   function toggleEnemyHero(mlid: number) {
     error = "";
+    clearHeroQueryParam();
     if (selectedEnemySet.has(mlid)) {
       selectedEnemyMlids = selectedEnemyMlids.filter((value) => value !== mlid);
       if (selectedEnemyMlids.length === 0) {
@@ -259,6 +292,7 @@
   }
 
   function clearSelection() {
+    clearHeroQueryParam();
     selectedEnemyMlids = [];
     recommendations = [];
     error = "";
@@ -825,7 +859,11 @@
                         {/each}
                       </div>
                     {/if}
-                    <a class="draft-link" href="/draft-master">Open Draft Room →</a>
+                    <div class="drawer-actions">
+                      <a class="draft-link" href={`/hero-tier?hero=${item.hero.mlid}`}>Arena Tier</a>
+                      <a class="draft-link" href={`/hero-statistics?hero=${item.hero.mlid}`}>Stats</a>
+                      <a class="draft-link draft-link--accent" href={`/draft-master?hero=${item.hero.mlid}`}>Draft Room →</a>
+                    </div>
                   </div>
                 </div>
               {/if}
@@ -1637,15 +1675,31 @@
     font-weight: 600;
   }
 
-  .draft-link {
+  .drawer-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     margin-left: auto;
+    flex-wrap: wrap;
+  }
+
+  .draft-link {
+    min-height: 36px;
     padding: 6px 11px;
     border-radius: 9px;
-    border: 1px solid rgba(0, 229, 255, 0.34);
-    background: rgba(0, 123, 255, 0.22);
-    color: var(--p-ice);
+    border: 1px solid rgba(0, 229, 255, 0.28);
+    background: rgba(6, 23, 46, 0.85);
+    color: #cfe6fb;
     font-size: 0.74rem;
     font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .draft-link--accent {
+    border-color: var(--p-cyan);
+    background: rgba(0, 123, 255, 0.26);
+    color: var(--p-ice);
   }
 
   .empty {
