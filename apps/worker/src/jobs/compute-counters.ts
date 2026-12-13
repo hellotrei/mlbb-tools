@@ -19,7 +19,7 @@ function roleCompatibility(enemy: HeroLite, candidate: HeroLite): number {
 
 function laneCompatibility(enemy: HeroLite, candidate: HeroLite): number {
   const overlap = enemy.lanes.some((lane) => candidate.lanes.includes(lane));
-  return overlap ? 0.45 : 0.78;
+  return overlap ? 0.80 : 0.58;
 }
 
 function parseCounterIds(counters: HeroMetaLike["counters"]): number[] {

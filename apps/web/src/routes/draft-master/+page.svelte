@@ -60,6 +60,13 @@
     communitySignal?: number;
   };
 
+  type RecommendationPreview = {
+    winProbDelta: number;
+    projectedWinProb: number;
+    fillsLane?: string | null;
+    damageFix?: boolean;
+  };
+
   type RecommendationRow = {
     mlid: number;
     score: number;
@@ -67,6 +74,7 @@
     tier?: string;
     pickPhase?: "meta" | "flex" | "counter";
     breakdown?: RecommendationBreakdown;
+    preview?: RecommendationPreview | null;
   };
 
   type AnalyzePayload = {
@@ -414,6 +422,13 @@
   $: hasPoolFilter = Boolean(poolRoleFilter || poolLaneFilter || poolSearchQuery.trim());
   $: pinnedHero = pinnedHeroMlid !== null ? heroMap.get(pinnedHeroMlid) ?? null : null;
   $: pinnedHeroAvailable = pinnedHero ? !takenSet.has(pinnedHero.mlid) : false;
+  $: archetypeLabel = payload?.archetype?.primary && payload.archetype.primary !== "balanced"
+    ? payload.archetype.primary.charAt(0).toUpperCase() + payload.archetype.primary.slice(1)
+    : null;
+  $: damageWarningText = payload?.notes?.find((n) => n.startsWith("Heavy Physical") || n.startsWith("Heavy Magic")) ?? null;
+  $: damageWarningShort = damageWarningText
+    ? (damageWarningText.startsWith("Heavy Physical") ? "Add Magic" : "Add Phys")
+    : null;
 
   function heroName(mlid: number): string {
     return heroMap.get(mlid)?.name ?? `Hero #${mlid}`;
@@ -1219,6 +1234,12 @@
             <div class="ai-rail-head">
               <div class="ai-title-group">
                 <span class="ai-badge">AI</span>
+                {#if archetypeLabel}
+                  <span class="ai-arch-pill">{archetypeLabel}</span>
+                {/if}
+                {#if damageWarningShort}
+                  <span class="ai-dmg-warn" title={damageWarningText ?? undefined}>! {damageWarningShort}</span>
+                {/if}
                 {#if loading}
                   <span class="ai-syncing" aria-label="Updating recommendations">syncing…</span>
                 {/if}
@@ -1290,7 +1311,14 @@
                       <HeroAvatar name={heroName(row.mlid)} imageKey={heroImage(row.mlid)} size={28} />
                       <div class="ai-chip-meta">
                         <strong>{heroName(row.mlid)}</strong>
-                        <span class="ai-tier">{tierLabel(row.score, row.tier)}</span>
+                        <div class="ai-tier-row">
+                          <span class="ai-tier">{tierLabel(row.score, row.tier)}</span>
+                          {#if row.preview && Math.abs(row.preview.winProbDelta) >= 0.3}
+                            <span class="ai-wr-delta" class:is-pos={row.preview.winProbDelta > 0} class:is-neg={row.preview.winProbDelta < 0}>
+                              {row.preview.winProbDelta > 0 ? "+" : ""}{row.preview.winProbDelta.toFixed(1)}%
+                            </span>
+                          {/if}
+                        </div>
                       </div>
                     </div>
 
@@ -1629,6 +1657,16 @@
                 </div>
               {/each}
             </div>
+          {/if}
+
+          {#if inspectedRec.preview && Math.abs(inspectedRec.preview.winProbDelta) >= 0.3}
+            <p class="sheet-delta" class:is-pos={inspectedRec.preview.winProbDelta > 0}>
+              Win impact: {inspectedRec.preview.winProbDelta > 0 ? "+" : ""}{inspectedRec.preview.winProbDelta.toFixed(1)}% (→ {inspectedRec.preview.projectedWinProb.toFixed(1)}%)
+            </p>
+          {/if}
+
+          {#if damageWarningText}
+            <p class="sheet-dmg-warn">{damageWarningText}</p>
           {/if}
 
           {#if covered.length > 0}
@@ -2191,10 +2229,50 @@
     text-overflow: ellipsis;
   }
 
+  .ai-tier-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
   .ai-tier {
     font-size: 0.56rem;
     font-weight: 800;
     color: var(--p-ice);
+  }
+
+  .ai-wr-delta {
+    font-size: 0.54rem;
+    font-weight: 800;
+    color: var(--muted);
+  }
+
+  .ai-wr-delta.is-pos {
+    color: #5ef2b8;
+  }
+
+  .ai-wr-delta.is-neg {
+    color: #fca5a5;
+  }
+
+  .ai-arch-pill {
+    font-size: 0.58rem;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid rgba(90, 247, 255, 0.24);
+    background: rgba(6, 23, 46, 0.85);
+    color: var(--p-ice);
+  }
+
+  .ai-dmg-warn {
+    font-size: 0.58rem;
+    font-weight: 800;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid rgba(251, 191, 36, 0.45);
+    background: rgba(120, 53, 15, 0.35);
+    color: #fde68a;
   }
 
   .ai-chip-sigs {
@@ -2658,6 +2736,28 @@
     font-size: 0.74rem;
     font-weight: 700;
     color: var(--p-ice);
+  }
+
+  .sheet-delta {
+    margin: 0;
+    font-size: 0.74rem;
+    font-weight: 800;
+    color: var(--muted);
+  }
+
+  .sheet-delta.is-pos {
+    color: #5ef2b8;
+  }
+
+  .sheet-dmg-warn {
+    margin: 0;
+    padding: 6px 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(251, 191, 36, 0.38);
+    background: rgba(120, 53, 15, 0.28);
+    color: #fde68a;
+    font-size: 0.72rem;
+    font-weight: 600;
   }
 
   .sheet-footer {

@@ -1,10 +1,28 @@
-import { asc, desc, and, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { db, heroes, heroStatsLatest, tierResults, counterMatrix, synergyMatrix, heroRolePool } from "@mlbb/db";
 import type { Tier, TierResultRow, DraftLane } from "@mlbb/shared";
-import { evaluateDraftFeasibility, buildRolePoolMap, phaseWeights, computeTierResults } from "@mlbb/shared";
-import { fetchCommunityCounterScores } from "./supabase-counters.js";
-import { cacheGet } from "./cache.js";
-const COMMUNITY_VOTES_KEY = "community:votes";
+import {
+  analyzeDamageBalance,
+  archetypeBoost,
+  buildRolePoolMap,
+  buildTacticalReasons,
+  classifyCounterRelation,
+  classifyHeroDamageType,
+  computeCalibratedWinProb,
+  counterArchetypeBonus,
+  damageBalanceBonus,
+  detectArchetypes,
+  evaluateDraftFeasibility,
+  phaseWeights,
+  summarizeArchetype
+} from "@mlbb/shared";
+import {
+  counterPairKey,
+  loadConsensusPrior,
+  resolveHierarchicalCounter,
+  resolveHierarchicalSynergy,
+  synergyPairKey
+} from "./consensus-prior.js";
 // ── Types ──────────────────────────────────────────────────────────────────────
 
 type EngineReadiness = "empty" | "limited" | "ready";
@@ -54,6 +72,13 @@ export type HeroAggregate = {
   tier: Tier;
 };
 
+type PreviewDelta = {
+  winProbDelta: number;
+  projectedWinProb: number;
+  fillsLane?: string | null;
+  damageFix?: boolean;
+};
+
 type RecommendationRow = {
   mlid: number;
   score: number;
@@ -71,7 +96,7 @@ type RecommendationRow = {
     denialValue?: number;
     protectionValue?: number;
   };
-  preview: null;
+  preview: PreviewDelta | null;
 };
 
 type AnalyzeResponse = {
@@ -80,7 +105,7 @@ type AnalyzeResponse = {
   recommendedMetaPicks: RecommendationRow[];
   recommendedCounterPicks: RecommendationRow[];
   notes: string[];
-  archetype: null;
+  archetype: { primary: string; confidence: number; secondary: string | null } | null;
   draftProbability: { allyWinProb: number; enemyWinProb: number; confidence: number } | null;
   dataset: {
     engine: string;
@@ -136,7 +161,7 @@ type HeroProfile = {
   hero: HeroRow;
   statistic: {
     timeframe: string;
-    rankScope: string;
+    rankScope: "tournament" | "community";
     winRate: number;
     pickRate: number;
     banRate: number;
@@ -146,8 +171,8 @@ type HeroProfile = {
     wins: number;
     totalMaps: number;
   };
-  tier: { timeframe: string; rankScope: string; tier: Tier; score: number };
-  rolePool: Array<{ lane: string; confidence: number; source: string }>;
+  tier: { timeframe: string; rankScope: "tournament" | "community"; tier: Tier; score: number };
+  rolePool: Array<{ lane: DraftLane; confidence: number; source: string }>;
   counterSignals: Array<{
     enemyMlid: number;
     enemyName: string;
@@ -215,27 +240,10 @@ type CommunityEngineParams = {
 // ── Constants ──────────────────────────────────────────────────────────────────
 
 const DRAFT_LANES: DraftLane[] = ["exp", "jungle", "mid", "gold", "roam"];
-const ROLE_ORDER = ["tank", "fighter", "assassin", "mage", "marksman", "support"] as const;
 const NEUTRAL_SIGNAL = 0.5;
 const MIN_MAPS_FOR_ADVANCED_SIGNALS = 20;
 const PICK_REC_COUNT = 8;
 const BAN_REC_COUNT = 8;
-
-const COUNTER_TIER_WEIGHTS: Record<string, number> = {
-  SS: 1.0, S: 0.83, A: 0.5, B: 0.17, C: 0, D: 0,
-};
-
-const COUNTER_BLEND_DEFAULTS = {
-  community: 0.55,
-  counter: 0.25,
-  tier: 0.20,
-};
-
-const ROLE_CAP = 3;
-const LOGISTIC_DIVISOR = 22;
-const MISSING_LANE_PENALTY = 7;
-const UNRESOLVED_FLEX_PENALTY = 3;
-const LANE_COMFORT_WEIGHT = 12;
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -261,10 +269,6 @@ function tierNumeric(tier: Tier | undefined): number {
   if (tier === "B") return 40;
   if (tier === "C") return 25;
   return 15;
-}
-
-function counterTierNorm(tier: string | undefined): number {
-  return tier ? (COUNTER_TIER_WEIGHTS[tier] ?? 0) : 0;
 }
 
 function tierWeight(tier: Tier | undefined): number {
@@ -309,13 +313,13 @@ function buildEngineCapabilities(totalMaps: number): EngineCapabilities {
 
 function buildDegradedReason(totalMaps: number): string | null {
   if (totalMaps >= MIN_MAPS_FOR_ADVANCED_SIGNALS) return null;
-  if (totalMaps > 0) return `Limited community data: ${totalMaps} hero entries. Some features degraded.`;
+  if (totalMaps > 0) return `Limited community data: ${totalMaps} signals. Some features degraded.`;
   return "No community data available yet.";
 }
 
-function safeArrayLiteral(values: number[]): string {
-  const normalized = values.filter((value) => Number.isInteger(value) && value > 0);
-  return normalized.length > 0 ? `ARRAY[${normalized.join(",")}]` : "ARRAY[0]";
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
 }
 
 function asTurnSide(value: string | undefined): "ally" | "enemy" {
@@ -326,73 +330,6 @@ function asTurnSide(value: string | undefined): "ally" | "enemy" {
 function asTurnType(value: string | undefined): "pick" | "ban" {
   if (value === "ban") return "ban";
   return "pick";
-}
-
-function inferDraftTurn(body: { allyMlids: number[]; enemyMlids: number[] }, turnType: string, turnSide: string): number {
-  const actingPicks = turnSide === "ally" ? body.allyMlids : body.enemyMlids;
-  return actingPicks.length + 1;
-}
-
-function buildRolePoolMapEntries(entries: Array<{ mlid: number; lane: string }>): Array<{ mlid: number; lanes: string[] }> {
-  const byHero = new Map<number, string[]>();
-  for (const row of entries) {
-    if (!DRAFT_LANES.includes(row.lane as DraftLane)) continue;
-    const list = byHero.get(row.mlid) ?? [];
-    if (!list.includes(row.lane)) list.push(row.lane);
-    byHero.set(row.mlid, list);
-  }
-  return Array.from(byHero.entries()).map(([mlid, lanes]) => ({ mlid, lanes }));
-}
-
-function computeScoresFromVotePairs(
-  votes: Array<{ heroMlid: number; counterMlid: number }>,
-  enemyMlids: number[],
-  candidateMlids: number[]
-): { scoreByMlid: Map<number, number>; totalVotes: number } {
-  const votesByEnemy = new Map<number, Map<number, number>>();
-  const totalByEnemy = new Map<number, number>();
-
-  for (const vote of votes) {
-    if (!enemyMlids.includes(vote.heroMlid)) continue;
-    const inner = votesByEnemy.get(vote.heroMlid) ?? new Map<number, number>();
-    inner.set(vote.counterMlid, (inner.get(vote.counterMlid) ?? 0) + 1);
-    votesByEnemy.set(vote.heroMlid, inner);
-    totalByEnemy.set(vote.heroMlid, (totalByEnemy.get(vote.heroMlid) ?? 0) + 1);
-  }
-
-  const numCandidates = candidateMlids.length || 1;
-  const rawScores = new Map<number, number>();
-
-  for (const candidateMlid of candidateMlids) {
-    let sum = 0;
-    for (const enemyMlid of enemyMlids) {
-      const inner = votesByEnemy.get(enemyMlid);
-      const votesFor = inner?.get(candidateMlid) ?? 0;
-      const totalVotesForEnemy = totalByEnemy.get(enemyMlid) ?? 0;
-      const adaptivePrior = Math.max(2, Math.min(8, Math.sqrt(totalVotesForEnemy)));
-      const score = (votesFor + adaptivePrior) / (totalVotesForEnemy + adaptivePrior * numCandidates);
-      sum += score;
-    }
-    rawScores.set(candidateMlid, sum / Math.max(1, enemyMlids.length));
-  }
-
-  const sortedScores = Array.from(rawScores.values()).sort((a, b) => a - b);
-  const totalCandidatesCount = sortedScores.length;
-
-  const scoreByMlid = new Map<number, number>();
-  for (const [mlid, raw] of rawScores) {
-    let rank = 0;
-    for (let i = 0; i < sortedScores.length; i++) {
-      if (sortedScores[i]! <= raw) rank = i;
-    }
-    const percentile = totalCandidatesCount > 1 ? rank / (totalCandidatesCount - 1) : 0.5;
-    const rawMin = sortedScores[0]!;
-    const rawMax = sortedScores[totalCandidatesCount - 1]!;
-    const rawNorm = rawMax > rawMin ? (raw - rawMin) / (rawMax - rawMin) : 0.5;
-    scoreByMlid.set(mlid, Number((percentile * 0.6 + rawNorm * 0.4).toFixed(6)));
-  }
-
-  return { scoreByMlid, totalVotes: votes.length };
 }
 
 // ── Cache helpers ──────────────────────────────────────────────────────────────
@@ -407,9 +344,18 @@ function isCacheValid<T>(cache: CacheEntry<T> | null): cache is CacheEntry<T> {
 
 // ── Main Factory ───────────────────────────────────────────────────────────────
 
+type CounterMatrixCacheData = {
+  byPair: Map<string, number>;
+  byEnemy: Map<number, Array<{ counterMlid: number; score: number }>>;
+};
+
+type SynergyMatrixCacheData = {
+  byPair: Map<string, number>;
+  byHero: Map<number, Array<{ synergyMlid: number; score: number }>>;
+};
+
 export function createCommunityEngine(params?: CommunityEngineParams) {
   const timeframe = params?.timeframe ?? "7d";
-  const rankScope = params?.rankScope ?? "mythic_glory";
   const engineId = "community";
 
   // In-memory caches
@@ -417,6 +363,8 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
   let rolePoolCache: CacheEntry<Map<number, RolePoolEntry[]>> | null = null;
   let tierMapCache: CacheEntry<Map<number, Tier>> | null = null;
   let rankStatsCache: CacheEntry<Map<number, { winRate: number; pickRate: number; banRate: number }>> | null = null;
+  let counterMatrixCache: CacheEntry<CounterMatrixCacheData> | null = null;
+  let synergyMatrixCache: CacheEntry<SynergyMatrixCacheData> | null = null;
 
   async function loadHeroCatalog(): Promise<Map<number, HeroRow>> {
     if (isCacheValid(heroCatalogCache)) return heroCatalogCache.data;
@@ -482,25 +430,94 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
     return map;
   }
 
+  async function loadCounterMatrixMap(): Promise<CounterMatrixCacheData> {
+    if (isCacheValid(counterMatrixCache)) return counterMatrixCache.data;
+    const rows = await db
+      .select({
+        enemyMlid: counterMatrix.enemyMlid,
+        counterMlid: counterMatrix.counterMlid,
+        score: counterMatrix.score,
+      })
+      .from(counterMatrix)
+      .where(eq(counterMatrix.timeframe, timeframe));
+
+    const byPair = new Map<string, number>();
+    const byEnemy = new Map<number, Array<{ counterMlid: number; score: number }>>();
+    for (const row of rows) {
+      const score = clamp01(toNumber(row.score));
+      const key = counterPairKey(row.counterMlid, row.enemyMlid);
+      const prev = byPair.get(key);
+      if (prev === undefined || score > prev) {
+        byPair.set(key, score);
+      }
+      const list = byEnemy.get(row.enemyMlid) ?? [];
+      list.push({ counterMlid: row.counterMlid, score });
+      byEnemy.set(row.enemyMlid, list);
+    }
+    for (const list of byEnemy.values()) {
+      list.sort((a, b) => b.score - a.score);
+    }
+    const data = { byPair, byEnemy };
+    counterMatrixCache = { expiresAt: Date.now() + CACHE_TTL_MS, data };
+    return data;
+  }
+
+  async function loadSynergyMatrixMap(): Promise<SynergyMatrixCacheData> {
+    if (isCacheValid(synergyMatrixCache)) return synergyMatrixCache.data;
+    const rows = await db
+      .select({
+        heroMlid: synergyMatrix.heroMlid,
+        synergyMlid: synergyMatrix.synergyMlid,
+        score: synergyMatrix.score,
+      })
+      .from(synergyMatrix)
+      .where(eq(synergyMatrix.timeframe, timeframe));
+
+    const byPair = new Map<string, number>();
+    const byHero = new Map<number, Array<{ synergyMlid: number; score: number }>>();
+    for (const row of rows) {
+      if (row.heroMlid === row.synergyMlid) continue;
+      const score = clamp01(toNumber(row.score));
+      const key = synergyPairKey(row.heroMlid, row.synergyMlid);
+      const prev = byPair.get(key);
+      if (prev === undefined || score > prev) {
+        byPair.set(key, score);
+      }
+      const list = byHero.get(row.heroMlid) ?? [];
+      list.push({ synergyMlid: row.synergyMlid, score });
+      byHero.set(row.heroMlid, list);
+    }
+    for (const list of byHero.values()) {
+      list.sort((a, b) => b.score - a.score);
+    }
+    const data = { byPair, byHero };
+    synergyMatrixCache = { expiresAt: Date.now() + CACHE_TTL_MS, data };
+    return data;
+  }
+
   // ── 1. getStatus ─────────────────────────────────────────────────────────
 
   async function getStatus() {
-    const [heroCount, statsCount] = await Promise.all([
-      db.select({ count: sql<number>`count(*)::int` }).from(heroes),
-      db.select({ count: sql<number>`count(*)::int` }).from(heroStatsLatest).where(eq(heroStatsLatest.timeframe, timeframe)),
+    const [heroCatalog, rankStatsMap, prior] = await Promise.all([
+      loadHeroCatalog(),
+      loadRankStatsMap(),
+      loadConsensusPrior(),
     ]);
-    const totalMaps = heroCount[0]?.count ?? 0;
+    const totalMaps = Math.max(
+      rankStatsMap.size > 0 ? Math.max(heroCatalog.size, rankStatsMap.size) + prior.totalCommunityVotes + prior.totalProMaps : 0
+    );
     const readiness = buildEngineReadiness(totalMaps);
     const capabilities = buildEngineCapabilities(totalMaps);
     const degradedReason = buildDegradedReason(totalMaps);
 
     return {
-      available: totalMaps > 0,
+      available: heroCatalog.size > 0,
       ready: totalMaps >= MIN_MAPS_FOR_ADVANCED_SIGNALS,
       totalMaps,
+      generatedAt: new Date(prior.loadedAt).toISOString(),
       reason: degradedReason,
       readyReason: degradedReason,
-      upstreamHealthy: totalMaps > 0,
+      upstreamHealthy: heroCatalog.size > 0,
       readiness,
       capabilities,
       degradedReason,
@@ -524,7 +541,6 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
       const winRate = stat?.winRate ?? 0;
       const pickRate = stat?.pickRate ?? 0;
       const banRate = stat?.banRate ?? 0;
-      const appearance = pickRate + banRate; // rates represent share
       const picks = Math.round(pickRate * 100);
       const bans = Math.round(banRate * 100);
       const wins = Math.round(winRate * picks);
@@ -556,49 +572,82 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
   // ── 3. getHeroCounters ───────────────────────────────────────────────────
 
   async function getHeroCounters(mlid: number) {
-    type VotePair = { heroMlid: number; counterMlid: number };
+    const [heroCatalog, rolePoolMap, matrixCache, prior] = await Promise.all([
+      loadHeroCatalog(),
+      loadRolePoolMap(),
+      loadCounterMatrixMap(),
+      loadConsensusPrior(),
+    ]);
 
-    // Primary source: Supabase community votes (from Redis cache)
-    const votes = await cacheGet<VotePair[]>(COMMUNITY_VOTES_KEY);
-    const voteCounts = new Map<number, number>();
-    if (votes) {
-      for (const v of votes) {
-        if (v.heroMlid === mlid) {
-          voteCounts.set(v.counterMlid, (voteCounts.get(v.counterMlid) ?? 0) + 1);
-        }
+    const enemyHero = heroCatalog.get(mlid);
+    const enemyLanes = (rolePoolMap.get(mlid)?.map((e) => e.lane) ?? enemyHero?.lanes ?? []);
+    const enemyVotesBucket = prior.communityVotesByEnemy.get(mlid);
+    const items: Array<{
+      enemyMlid: number;
+      score: number;
+      matches: number;
+      wins: number;
+      sameLaneMatches: number;
+      protectionBans: number;
+    }> = [];
+
+    for (const [candidateMlid, candidateHero] of heroCatalog) {
+      if (candidateMlid === mlid) continue;
+      const matrixScore = matrixCache.byPair.get(counterPairKey(candidateMlid, mlid));
+      const hierarchical = resolveHierarchicalCounter(prior, null, candidateMlid, mlid, false);
+      const voteCount = enemyVotesBucket?.counts.get(candidateMlid) ?? 0;
+
+      if (hierarchical.source === "neutral" && matrixScore === undefined && voteCount === 0) {
+        continue;
       }
+
+      const combined01 =
+        matrixScore !== undefined && hierarchical.source !== "neutral"
+          ? clamp01(hierarchical.score * 0.72 + matrixScore * 0.28)
+          : hierarchical.source !== "neutral"
+            ? hierarchical.score
+            : clamp01(matrixScore ?? NEUTRAL_SIGNAL);
+
+      const candLanes = (rolePoolMap.get(candidateMlid)?.map((e) => e.lane) ?? candidateHero.lanes ?? []);
+      const isSameLane = classifyCounterRelation(candLanes, enemyLanes) === "lane";
+      const totalEvidence = voteCount + hierarchical.proMatches;
+      const laneMatches = hierarchical.sameLaneMatches > 0
+        ? hierarchical.sameLaneMatches
+        : (isSameLane && totalEvidence > 0 ? Math.max(1, Math.round(totalEvidence * 0.4)) : 0);
+
+      items.push({
+        enemyMlid: candidateMlid,
+        score: Math.round(combined01 * 100),
+        matches: Math.max(totalEvidence, matrixScore !== undefined ? 1 : 0),
+        wins: Math.round(combined01 * Math.max(totalEvidence, 1)),
+        sameLaneMatches: laneMatches,
+        protectionBans: 0,
+      });
     }
 
-    // Sort by vote count descending
-    const sorted = Array.from(voteCounts.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 20);
+    items.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return b.matches - a.matches;
+    });
 
-    const maxVotes = Math.max(1, ...voteCounts.values());
-
-    const items = sorted.map(([counterMlid, count]) => ({
-      enemyMlid: counterMlid,
-      score: Math.round((count / maxVotes) * 100),
-      matches: count,
-      wins: 0,
-      sameLaneMatches: 0,
-      protectionBans: 0,
-    }));
-
-    return { items };
+    return { items: items.slice(0, 25) };
   }
-
 
   // ── 4. getHeroProfile ────────────────────────────────────────────────────
 
   async function getHeroProfile(mlid: number): Promise<HeroProfile | null> {
-    const heroCatalog = await loadHeroCatalog();
+    const [heroCatalog, tierMap, rankStatsMap, rolePoolMap, counterCache, synergyCache, prior] = await Promise.all([
+      loadHeroCatalog(),
+      loadTierMap(),
+      loadRankStatsMap(),
+      loadRolePoolMap(),
+      loadCounterMatrixMap(),
+      loadSynergyMatrixMap(),
+      loadConsensusPrior(),
+    ]);
+
     const heroRow = heroCatalog.get(mlid);
     if (!heroRow) return null;
-
-    const tierMap = await loadTierMap();
-    const rankStatsMap = await loadRankStatsMap();
-    const rolePoolMap = await loadRolePoolMap();
 
     const stat = rankStatsMap.get(mlid);
     const tier = tierMap.get(mlid) ?? "D";
@@ -608,45 +657,84 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
     const banRate = stat?.banRate ?? 0;
     const picks = Math.round(pickRate * 100);
     const bans = Math.round(banRate * 100);
+    const totalSignals = rankStatsMap.size + prior.totalCommunityVotes + prior.totalProMaps;
 
-    // Counter signals
-    const counterResult = await db.execute<{
-      counter_mlid: number; score: number; cnt: number;
-    }>(sql`
-      SELECT counter_mlid, AVG(score)::float8 AS score, COUNT(*)::int AS cnt
-      FROM counter_matrix
-      WHERE timeframe = ${timeframe} AND enemy_mlid = ${mlid}
-      GROUP BY counter_mlid ORDER BY score DESC LIMIT 8
-    `);
+    // Counter signals (hierarchical + counter_matrix, never empty/self-referential)
+    const counterCandidates = new Map<number, {
+      enemyMlid: number;
+      score: number;
+      matches: number;
+      sameLaneMatches: number;
+    }>();
+    const heroLanes = rp.map((r) => r.lane);
 
-    const counterSignals = counterResult.rows.map((row) => ({
-      enemyMlid: row.counter_mlid,
-      enemyName: heroCatalog.get(row.counter_mlid)?.name ?? String(row.counter_mlid),
-      score: Number(row.score.toFixed(4)),
-      matches: row.cnt,
-      winRate: 0,
-      sameLaneMatches: 0,
-      protectionBans: 0,
-    }));
+    for (const [otherMlid, otherHero] of heroCatalog) {
+      if (otherMlid === mlid) continue;
+      const matrixScore = counterCache.byPair.get(counterPairKey(otherMlid, mlid));
+      const hierarchical = resolveHierarchicalCounter(prior, null, otherMlid, mlid, false);
+      if (matrixScore === undefined && hierarchical.source === "neutral") continue;
+      const score =
+        matrixScore !== undefined && hierarchical.source !== "neutral"
+          ? clamp01(hierarchical.score * 0.72 + matrixScore * 0.28)
+          : hierarchical.source !== "neutral"
+            ? hierarchical.score
+            : clamp01(matrixScore ?? NEUTRAL_SIGNAL);
+      const otherLanes = rolePoolMap.get(otherMlid)?.map((e) => e.lane) ?? otherHero.lanes;
+      const isSameLane = classifyCounterRelation(otherLanes, heroLanes) === "lane";
+      const evidence = hierarchical.proMatches + hierarchical.communityVotes;
+      counterCandidates.set(otherMlid, {
+        enemyMlid: otherMlid,
+        score: Number(score.toFixed(4)),
+        matches: Math.max(evidence, matrixScore !== undefined ? 1 : 0),
+        sameLaneMatches: hierarchical.sameLaneMatches || (isSameLane && evidence > 0 ? 1 : 0),
+      });
+    }
 
-    // Synergy signals
-    const synergyResult = await db.execute<{
-      synergy_mlid: number; score: number; cnt: number;
-    }>(sql`
-      SELECT hero_mlid AS synergy_mlid, AVG(score)::float8 AS score, COUNT(*)::int AS cnt
-      FROM synergy_matrix
-      WHERE timeframe = ${timeframe} AND hero_mlid = ${mlid}
-      GROUP BY hero_mlid ORDER BY score DESC LIMIT 8
-    `);
+    const counterSignals = Array.from(counterCandidates.values())
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 8)
+      .map((row) => ({
+        enemyMlid: row.enemyMlid,
+        enemyName: heroCatalog.get(row.enemyMlid)?.name ?? String(row.enemyMlid),
+        score: row.score,
+        matches: row.matches,
+        winRate: row.score,
+        sameLaneMatches: row.sameLaneMatches,
+        protectionBans: 0,
+      }));
 
-    const synergySignals = synergyResult.rows.map((row) => ({
-      heroMlid: row.synergy_mlid,
-      heroName: heroCatalog.get(row.synergy_mlid)?.name ?? String(row.synergy_mlid),
-      score: Number(row.score.toFixed(4)),
-      matches: row.cnt,
-      winRate: 0,
-      source: `${engineId}_pair`,
-    }));
+    // Synergy signals (fixed: never returns hero itself!)
+    const synergyCandidates: Array<{ heroMlid: number; score: number; matches: number; source: string }> = [];
+    for (const [otherMlid] of heroCatalog) {
+      if (otherMlid === mlid) continue;
+      const matrixScore = synergyCache.byPair.get(synergyPairKey(mlid, otherMlid));
+      const hierarchical = resolveHierarchicalSynergy(prior, null, mlid, otherMlid, false);
+      if (matrixScore === undefined && hierarchical.source === "neutral") continue;
+      const score =
+        matrixScore !== undefined && hierarchical.source !== "neutral"
+          ? clamp01(hierarchical.score * 0.72 + matrixScore * 0.28)
+          : hierarchical.source !== "neutral"
+            ? hierarchical.score
+            : clamp01(matrixScore ?? NEUTRAL_SIGNAL);
+      synergyCandidates.push({
+        heroMlid: otherMlid,
+        score: Number(score.toFixed(4)),
+        matches: Math.max(hierarchical.proMatches, matrixScore !== undefined ? 1 : 0),
+        source: hierarchical.source === "pro_consensus" ? "pro_consensus" : `${engineId}_pair`,
+      });
+    }
+
+    const synergySignals = synergyCandidates
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 8)
+      .map((row) => ({
+        heroMlid: row.heroMlid,
+        heroName: heroCatalog.get(row.heroMlid)?.name ?? String(row.heroMlid),
+        score: row.score,
+        matches: row.matches,
+        winRate: row.score,
+        source: row.source,
+      }));
 
     return {
       hero: heroRow,
@@ -657,12 +745,141 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
         appearance: picks + bans,
         picks, bans,
         wins: Math.round(winRate * picks),
-        totalMaps: 0,
+        totalMaps: totalSignals,
       },
       tier: { timeframe: engineId, rankScope: "community", tier, score: tierNumeric(tier) },
       rolePool: rp.map((r) => ({ lane: r.lane, confidence: r.confidence, source: r.source })),
       counterSignals,
       synergySignals,
+    };
+  }
+
+  // ── Shared Composition WinProb Evaluator ─────────────────────────────────
+
+  function evaluateTeamWinProb(params: {
+    allyMlids: number[];
+    enemyMlids: number[];
+    heroCatalog: Map<number, HeroRow>;
+    tierMap: Map<number, Tier>;
+    sharedRolePoolMap: Map<number, DraftLane[]>;
+    counterCache: CounterMatrixCacheData;
+    synergyCache: SynergyMatrixCacheData;
+    prior: Awaited<ReturnType<typeof loadConsensusPrior>>;
+  }) {
+    const { allyMlids, enemyMlids, heroCatalog, tierMap, sharedRolePoolMap, counterCache, synergyCache, prior } = params;
+    const allyHeroes = allyMlids.map((m) => heroCatalog.get(m)).filter((h): h is HeroRow => Boolean(h));
+    const enemyHeroes = enemyMlids.map((m) => heroCatalog.get(m)).filter((h): h is HeroRow => Boolean(h));
+
+    const allyTierAvg = allyMlids.length > 0
+      ? allyMlids.reduce((s, m) => s + tierWeight(tierMap.get(m)), 0) / allyMlids.length
+      : NEUTRAL_SIGNAL;
+    const enemyTierAvg = enemyMlids.length > 0
+      ? enemyMlids.reduce((s, m) => s + tierWeight(tierMap.get(m)), 0) / enemyMlids.length
+      : NEUTRAL_SIGNAL;
+
+    const signalConfs: number[] = [];
+
+    let allyCounterEdge = NEUTRAL_SIGNAL;
+    let enemyCounterEdge = NEUTRAL_SIGNAL;
+    if (allyMlids.length > 0 && enemyMlids.length > 0) {
+      let allySum = 0;
+      let enemySum = 0;
+      let pairCount = 0;
+      for (const a of allyMlids) {
+        for (const e of enemyMlids) {
+          const hA = resolveHierarchicalCounter(prior, null, a, e, false);
+          const mA = counterCache.byPair.get(counterPairKey(a, e));
+          const sA = mA !== undefined && hA.source !== "neutral" ? clamp01(hA.score * 0.72 + mA * 0.28) : (hA.source !== "neutral" ? hA.score : (mA ?? NEUTRAL_SIGNAL));
+          allySum += sA;
+
+          const hE = resolveHierarchicalCounter(prior, null, e, a, false);
+          const mE = counterCache.byPair.get(counterPairKey(e, a));
+          const sE = mE !== undefined && hE.source !== "neutral" ? clamp01(hE.score * 0.72 + mE * 0.28) : (hE.source !== "neutral" ? hE.score : (mE ?? NEUTRAL_SIGNAL));
+          enemySum += sE;
+
+          signalConfs.push(Math.max(hA.confidence, mA !== undefined ? 0.45 : 0));
+          signalConfs.push(Math.max(hE.confidence, mE !== undefined ? 0.45 : 0));
+          pairCount += 1;
+        }
+      }
+      allyCounterEdge = allySum / Math.max(1, pairCount);
+      enemyCounterEdge = enemySum / Math.max(1, pairCount);
+    }
+
+    const computeTeamSynergy = (mlids: number[]) => {
+      if (mlids.length < 2) return NEUTRAL_SIGNAL;
+      let sum = 0;
+      let count = 0;
+      for (let i = 0; i < mlids.length; i++) {
+        for (let j = i + 1; j < mlids.length; j++) {
+          const a = mlids[i]!;
+          const b = mlids[j]!;
+          const hS = resolveHierarchicalSynergy(prior, null, a, b, false);
+          const mS = synergyCache.byPair.get(synergyPairKey(a, b));
+          const s = mS !== undefined && hS.source !== "neutral" ? clamp01(hS.score * 0.72 + mS * 0.28) : (hS.source !== "neutral" ? hS.score : (mS ?? NEUTRAL_SIGNAL));
+          sum += s;
+          signalConfs.push(Math.max(hS.confidence, mS !== undefined ? 0.45 : 0));
+          count += 1;
+        }
+      }
+      return sum / Math.max(1, count);
+    };
+
+    const allySynergy = computeTeamSynergy(allyMlids);
+    const enemySynergy = computeTeamSynergy(enemyMlids);
+
+    const allyFeas = evaluateDraftFeasibility(allyMlids, sharedRolePoolMap);
+    const enemyFeas = evaluateDraftFeasibility(enemyMlids, sharedRolePoolMap);
+    const allyLaneRatio = allyMlids.length > 0 ? clamp01(allyFeas.matchedCount / allyMlids.length) : 1;
+    const enemyLaneRatio = enemyMlids.length > 0 ? clamp01(enemyFeas.matchedCount / enemyMlids.length) : 1;
+
+    const allyDmg = analyzeDamageBalance(allyHeroes);
+    const enemyDmg = analyzeDamageBalance(enemyHeroes);
+
+    const enemyArchProfiles = detectArchetypes(enemyHeroes);
+    const allyArchProfiles = detectArchetypes(allyHeroes);
+    const allyArchetypeEdge = allyHeroes.length > 0 && enemyHeroes.length > 0
+      ? allyHeroes.reduce((s, h) => s + counterArchetypeBonus(h, enemyArchProfiles).bonus, 0) / allyHeroes.length
+      : 0;
+    const enemyArchetypeEdge = allyHeroes.length > 0 && enemyHeroes.length > 0
+      ? enemyHeroes.reduce((s, h) => s + counterArchetypeBonus(h, allyArchProfiles).bonus, 0) / enemyHeroes.length
+      : 0;
+
+    const avgSignalConf = signalConfs.length > 0
+      ? signalConfs.reduce((s, c) => s + c, 0) / signalConfs.length
+      : 0.35;
+
+    const calibrated = computeCalibratedWinProb({
+      allyTierAvg,
+      enemyTierAvg,
+      allyCounterEdge,
+      enemyCounterEdge,
+      allySynergy,
+      enemySynergy,
+      allyLaneRatio,
+      enemyLaneRatio,
+      allyDamagePenalty: allyDmg.penalty,
+      enemyDamagePenalty: enemyDmg.penalty,
+      allyArchetypeEdge,
+      enemyArchetypeEdge,
+      totalPicks: allyMlids.length + enemyMlids.length,
+      signalConfidence: avgSignalConf,
+    });
+
+    return {
+      ...calibrated,
+      allyTierAvg,
+      enemyTierAvg,
+      allyCounterEdge,
+      enemyCounterEdge,
+      allySynergy,
+      enemySynergy,
+      allyFeas,
+      enemyFeas,
+      allyDmg,
+      enemyDmg,
+      allyArchProfiles,
+      enemyArchProfiles,
     };
   }
 
@@ -680,7 +897,6 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
     draftSide?: string;
     mode?: string;
   }): Promise<AnalyzeResponse> {
-    const turnType = asTurnType(body.turnType);
     const turnSide = asTurnSide(body.turnSide);
     const actingPicks = turnSide === "ally" ? body.allyMlids : body.enemyMlids;
     const opposingPicks = turnSide === "ally" ? body.enemyMlids : body.allyMlids;
@@ -689,273 +905,376 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
       ...(body.allyBans ?? []), ...(body.enemyBans ?? []),
     ]);
 
-    const heroCatalog = await loadHeroCatalog();
-    const tierMap = await loadTierMap();
-    const rankStatsMap = await loadRankStatsMap();
-    const rolePoolMap = await loadRolePoolMap();
-
-    const heroInfoMap = new Map<number, { rolePrimary: string; specialities: string[] }>();
-    for (const [mlid, hero] of heroCatalog) {
-      heroInfoMap.set(mlid, { rolePrimary: hero.rolePrimary, specialities: hero.specialities });
-    }
-    const draftHeroNameByMlid = new Map<number, string>();
-    for (const [mlid, hero] of heroCatalog) {
-      draftHeroNameByMlid.set(mlid, hero.name);
-    }
-
-    const tierByMlid = new Map(normalizeTierRows(
-      (await db.select({ rows: tierResults.rows }).from(tierResults)
-        .where(and(eq(tierResults.timeframe, timeframe), eq(tierResults.segment, "all")))
-        .orderBy(desc(tierResults.computedAt)).limit(1))[0]?.rows ?? []
-    ).map((row) => [row.mlid, row.tier]));
+    const [heroCatalog, tierMap, rankStatsMap, rolePoolMap, counterCache, synergyCache, prior] = await Promise.all([
+      loadHeroCatalog(),
+      loadTierMap(),
+      loadRankStatsMap(),
+      loadRolePoolMap(),
+      loadCounterMatrixMap(),
+      loadSynergyMatrixMap(),
+      loadConsensusPrior(),
+    ]);
 
     const candidateMlids = Array.from(heroCatalog.keys()).filter((mlid) => !bannedSet.has(mlid));
 
-    // Parallel DB queries
-    const [counterRowsResult, synergyRowsResult, counterVsAlliesResult, synergyWithEnemyResult, draftCommunityResult] = await Promise.all([
-      opposingPicks.length > 0
-        ? db.execute<{ counter_mlid: number; enemy_mlid: number; score: number }>(sql`
-            SELECT counter_mlid, enemy_mlid, score::float8 AS score
-            FROM counter_matrix WHERE timeframe = ${timeframe}
-            AND enemy_mlid = ANY(${sql.raw(safeArrayLiteral(opposingPicks))}) LIMIT 3000
-          `)
-        : Promise.resolve({ rows: [] as Array<{ counter_mlid: number; enemy_mlid: number; score: number }> }),
-      actingPicks.length > 0
-        ? db.execute<{ synergy_mlid: number; hero_mlid: number; score: number }>(sql`
-            SELECT synergy_mlid, hero_mlid, score::float8 AS score
-            FROM synergy_matrix WHERE timeframe = ${timeframe}
-            AND hero_mlid = ANY(${sql.raw(safeArrayLiteral(actingPicks))}) LIMIT 3000
-          `)
-        : Promise.resolve({ rows: [] as Array<{ synergy_mlid: number; hero_mlid: number; score: number }> }),
-      actingPicks.length > 0
-        ? db.execute<{ counter_mlid: number; score: number }>(sql`
-            SELECT counter_mlid, score::float8 AS score
-            FROM counter_matrix WHERE timeframe = ${timeframe}
-            AND enemy_mlid = ANY(${sql.raw(safeArrayLiteral(actingPicks))}) LIMIT 3000
-          `)
-        : Promise.resolve({ rows: [] as Array<{ counter_mlid: number; score: number }> }),
-      opposingPicks.length > 0
-        ? db.execute<{ synergy_mlid: number; score: number }>(sql`
-            SELECT synergy_mlid, score::float8 AS score
-            FROM synergy_matrix WHERE timeframe = ${timeframe}
-            AND hero_mlid = ANY(${sql.raw(safeArrayLiteral(opposingPicks))}) LIMIT 3000
-          `)
-        : Promise.resolve({ rows: [] as Array<{ synergy_mlid: number; score: number }> }),
-      opposingPicks.length > 0
-        ? fetchCommunityCounterScores(opposingPicks, candidateMlids, draftHeroNameByMlid)
-        : Promise.resolve({ scoreByMlid: new Map<number, number>(), totalVotes: 0, matchupConfidence: 0 }),
-    ]);
-
-    // Build maps
-    const counterScoreByMlid = new Map<number, number>();
-    const counterToEnemyPairs = new Map<number, Set<number>>();
-    for (const row of counterRowsResult.rows) {
-      counterScoreByMlid.set(row.counter_mlid, (counterScoreByMlid.get(row.counter_mlid) ?? 0) + Number(row.score));
-      const enemies = counterToEnemyPairs.get(row.counter_mlid) ?? new Set<number>();
-      enemies.add(row.enemy_mlid);
-      counterToEnemyPairs.set(row.counter_mlid, enemies);
-    }
-
-    const synergyScoreByMlid = new Map<number, number>();
-    for (const row of synergyRowsResult.rows) {
-      synergyScoreByMlid.set(row.synergy_mlid, (synergyScoreByMlid.get(row.synergy_mlid) ?? 0) + Number(row.score));
-    }
-
-    const protectionScoreByMlid = new Map<number, number>();
-    for (const row of counterVsAlliesResult.rows) {
-      protectionScoreByMlid.set(row.counter_mlid, (protectionScoreByMlid.get(row.counter_mlid) ?? 0) + Number(row.score));
-    }
-
-    const denialScoreByMlid = new Map<number, number>();
-    for (const row of synergyWithEnemyResult.rows) {
-      denialScoreByMlid.set(row.synergy_mlid, (denialScoreByMlid.get(row.synergy_mlid) ?? 0) + Number(row.score));
-    }
-
-    const draftCommunityScores = draftCommunityResult.scoreByMlid;
-    const draftCommunityVotes = draftCommunityResult.totalVotes;
-
-    const globalReliability = draftCommunityVotes > 0
-      ? Math.max(0.25, Math.min(1, Math.log10(draftCommunityVotes + 1) / 2.6)) : 0;
-    const communityReliability = draftCommunityVotes > 0
-      ? Number((globalReliability * 0.4 + draftCommunityResult.matchupConfidence * 0.6).toFixed(4)) : 0;
-
-    // Lane analysis
-    const actingPickNumber = actingPicks.length + 1;
     const rolePoolEntries = Array.from(rolePoolMap.entries()).map(([mlid, entries]) => ({
       mlid,
       lanes: entries.map((e) => e.lane),
     }));
     const sharedRolePoolMap = buildRolePoolMap(rolePoolEntries);
     const actingFeasibility = evaluateDraftFeasibility(actingPicks, sharedRolePoolMap);
-    const opposingFeasibility = evaluateDraftFeasibility(opposingPicks, sharedRolePoolMap);
     const actingMissingRoles = new Set<string>(actingFeasibility.missingRoles);
-    const actingLaneCounts = new Map<string, number>();
-    for (const lane of Object.values(actingFeasibility.heroToLane)) {
-      actingLaneCounts.set(lane, (actingLaneCounts.get(lane) ?? 0) + 1);
-    }
-    for (const mlid of actingFeasibility.unassignedHeroes) {
-      const lanes = rolePoolMap.get(mlid) ?? [];
-      if (lanes[0]) actingLaneCounts.set(lanes[0].lane, (actingLaneCounts.get(lanes[0].lane) ?? 0) + 1);
-    }
     const lockedSingleLanes = new Set<string>();
     for (const mlid of actingPicks) {
       const lanes = rolePoolMap.get(mlid) ?? [];
       if (lanes.length === 1 && lanes[0]) lockedSingleLanes.add(lanes[0].lane);
     }
 
+    const actingHeroObjs = actingPicks.map((m) => heroCatalog.get(m)).filter((h): h is HeroRow => Boolean(h));
+    const opposingHeroObjs = opposingPicks.map((m) => heroCatalog.get(m)).filter((h): h is HeroRow => Boolean(h));
+    const actingArchetype = summarizeArchetype(actingHeroObjs);
+    const actingArchetypeProfiles = detectArchetypes(actingHeroObjs);
+    const opposingArchetypeProfiles = detectArchetypes(opposingHeroObjs);
+    const actingDamageBalance = analyzeDamageBalance(actingHeroObjs);
+
     const pickNumber = actingPicks.length + 1;
     const pickPhase: "meta" | "flex" | "counter" = pickNumber <= 2 ? "meta" : pickNumber === 3 ? "flex" : "counter";
     const baseWeights = phaseWeights(pickNumber);
 
-    // Score candidates
-    const draftCounterRawByMlid = new Map<number, number>();
-    for (const mlid of candidateMlids) {
-      const raw = opposingPicks.length > 0 ? (counterScoreByMlid.get(mlid) ?? 0) / opposingPicks.length : 0;
-      draftCounterRawByMlid.set(mlid, raw);
-    }
+    const baseWinEval = body.allyMlids.length > 0 && body.enemyMlids.length > 0
+      ? evaluateTeamWinProb({
+          allyMlids: body.allyMlids,
+          enemyMlids: body.enemyMlids,
+          heroCatalog,
+          tierMap,
+          sharedRolePoolMap,
+          counterCache,
+          synergyCache,
+          prior,
+        })
+      : null;
 
     const scored = candidateMlids.map((mlid) => {
-      const tierScore = tierNumeric(tierByMlid.get(mlid));
+      const heroRow = heroCatalog.get(mlid);
+      if (!heroRow) return null;
+
+      const tier = tierMap.get(mlid) ?? "D";
+      const tierScore = tierNumeric(tier);
       const stat = rankStatsMap.get(mlid);
       const banRate = rate100(stat?.banRate);
       const pickRate = rate100(stat?.pickRate);
       const winRate = rate100(stat?.winRate);
-      const lanes = rolePoolMap.get(mlid) ?? [];
+      const rp = rolePoolMap.get(mlid) ?? [];
+      const candLanes = rp.length > 0 ? rp.map((l) => l.lane) : (heroRow.lanes as DraftLane[]);
 
-      const fullyBlocked = lanes.length > 0 && lanes.every((lp) => lockedSingleLanes.has(lp.lane));
+      const fullyBlocked = rp.length > 0 && rp.every((lp) => lockedSingleLanes.has(lp.lane));
       if (fullyBlocked) return null;
 
-      const coveredMissing = lanes.filter((lp) => actingMissingRoles.has(lp.lane));
-      const coverageBoost = actingMissingRoles.size * Math.min(0.08, 0.15);
-      const laneBonus = 0;
-      const laneConflictPenalty = 0;
-      const flexValue = lanes.length > 1 ? 60 : 0;
+      const coveredMissing = rp.filter((lp) => actingMissingRoles.has(lp.lane));
+      const fillsLane = coveredMissing[0]?.lane ?? null;
 
-      const counterScore = rate100(stat?.banRate) * 0.01;
-      const synergyScore = (synergyScoreByMlid.get(mlid) ?? 0) / Math.max(1, actingPicks.length) * 100;
-      const stabilityBase = (tierScore + winRate + pickRate) / 3;
+      // Real feasibility gain for acting team (<5 picks)
+      let feasibilityGain = coveredMissing.length > 0 ? 1 : 0;
+      if (actingPicks.length > 0 && actingPicks.length < 5) {
+        const afterFeas = evaluateDraftFeasibility([...actingPicks, mlid], sharedRolePoolMap);
+        if (afterFeas.matchedCount > actingFeasibility.matchedCount) {
+          feasibilityGain = 1;
+        } else if (afterFeas.unassignedHeroes.length > actingFeasibility.unassignedHeroes.length) {
+          feasibilityGain = -0.35;
+        }
+      }
 
-      // Blend counter + community
-      const nCounter = draftCounterRawByMlid.get(mlid) ?? 0;
-      const nCommunity = draftCommunityScores.get(mlid) ?? 0.5;
-      const nTier = counterTierNorm(tierByMlid.get(mlid));
+      const coverageBoost = actingMissingRoles.size > 0 ? clamp01(coveredMissing.length / actingMissingRoles.size) : 0.7;
+      const laneBonus = fillsLane ? 65 : feasibilityGain > 0 ? 40 : feasibilityGain < 0 ? -35 : 15;
+      const flexValue = rp.length > 1 ? Math.min(100, rp.length * 32) : 0;
 
-      const rawCounter = opposingPicks.length > 0 ? (counterScoreByMlid.get(mlid) ?? 0) / opposingPicks.length : 0;
-      const enemiesCountered = opposingPicks.filter((e) => counterToEnemyPairs.get(mlid)?.has(e)).length;
-      const coverageMult = opposingPicks.length > 0 ? 0.55 + 0.45 * (enemiesCountered / opposingPicks.length) : 1;
+      // Counter resolution vs each opposing hero (Hierarchical + Matrix)
+      let counterSum = 0;
+      let enemiesCountered = 0;
+      let protectionSum = 0;
+      let banThreatSum = 0;
+      let bestCounter: {
+        enemyName: string;
+        score: number;
+        relation: "lane" | "comp";
+        proMatches: number;
+        communityVotes: number;
+        source: string;
+      } | null = null;
+      let bestSynergyWithEnemy: { enemyName: string; synergyScore: number } | null = null;
 
-      const blended = (COUNTER_BLEND_DEFAULTS.counter * nCounter + COUNTER_BLEND_DEFAULTS.community * nCommunity + COUNTER_BLEND_DEFAULTS.tier * nTier) * coverageMult;
-      const counterPickScore = Number(blended.toFixed(4));
+      for (const enemyMlid of opposingPicks) {
+        const enemyHero = heroCatalog.get(enemyMlid);
+        const enemyLanes = rolePoolMap.get(enemyMlid)?.map((l) => l.lane) ?? enemyHero?.lanes ?? [];
+        const hCtr = resolveHierarchicalCounter(prior, null, mlid, enemyMlid, false);
+        const mCtr = counterCache.byPair.get(counterPairKey(mlid, enemyMlid));
+        const pairScore = mCtr !== undefined && hCtr.source !== "neutral"
+          ? clamp01(hCtr.score * 0.72 + mCtr * 0.28)
+          : hCtr.source !== "neutral"
+            ? hCtr.score
+            : clamp01(mCtr ?? NEUTRAL_SIGNAL);
 
-      const metaRawScore = tierScore * 0.40 + winRate * 0.27 + pickRate * 0.14 + banRate * 0.07 + flexValue * 0.05;
+        counterSum += pairScore;
+        if (pairScore >= 0.54) enemiesCountered += 1;
+
+        const relation = classifyCounterRelation(candLanes, enemyLanes);
+        const relWeighted = pairScore + (relation === "lane" && pairScore >= 0.54 ? 0.03 : 0);
+        if (!bestCounter || relWeighted > bestCounter.score) {
+          bestCounter = {
+            enemyName: enemyHero?.name ?? String(enemyMlid),
+            score: pairScore,
+            relation,
+            proMatches: hCtr.proMatches,
+            communityVotes: hCtr.communityVotes,
+            source: mCtr !== undefined && hCtr.source === "neutral" ? "counter_matrix" : hCtr.source,
+          };
+        }
+
+        // Enemy synergy if enemy picks candidate (for ban denial)
+        const eSynH = resolveHierarchicalSynergy(prior, null, mlid, enemyMlid, false);
+        const eSynM = synergyCache.byPair.get(synergyPairKey(mlid, enemyMlid));
+        const eSyn = eSynM !== undefined && eSynH.source !== "neutral"
+          ? clamp01(eSynH.score * 0.72 + eSynM * 0.28)
+          : (eSynH.source !== "neutral" ? eSynH.score : clamp01(eSynM ?? NEUTRAL_SIGNAL));
+        banThreatSum += eSyn;
+        if (!bestSynergyWithEnemy || eSyn > bestSynergyWithEnemy.synergyScore) {
+          bestSynergyWithEnemy = { enemyName: enemyHero?.name ?? String(enemyMlid), synergyScore: eSyn };
+        }
+      }
+
+      // Synergy + Threat protection vs acting team
+      let synergySum = 0;
+      let bestSynergy: { allyName: string; score: number; matches: number } | null = null;
+      let protectsAlly: { allyName: string; threatScore: number } | null = null;
+
+      for (const allyMlid of actingPicks) {
+        const allyHero = heroCatalog.get(allyMlid);
+        const hSyn = resolveHierarchicalSynergy(prior, null, mlid, allyMlid, false);
+        const mSyn = synergyCache.byPair.get(synergyPairKey(mlid, allyMlid));
+        const synScore = mSyn !== undefined && hSyn.source !== "neutral"
+          ? clamp01(hSyn.score * 0.72 + mSyn * 0.28)
+          : (hSyn.source !== "neutral" ? hSyn.score : clamp01(mSyn ?? NEUTRAL_SIGNAL));
+        synergySum += synScore;
+        if (!bestSynergy || synScore > bestSynergy.score) {
+          bestSynergy = {
+            allyName: allyHero?.name ?? String(allyMlid),
+            score: synScore,
+            matches: hSyn.proMatches,
+          };
+        }
+
+        // How hard candidate counters our existing ally picks (ban protection value)
+        const hProt = resolveHierarchicalCounter(prior, null, mlid, allyMlid, false);
+        const mProt = counterCache.byPair.get(counterPairKey(mlid, allyMlid));
+        const protScore = mProt !== undefined && hProt.source !== "neutral"
+          ? clamp01(hProt.score * 0.72 + mProt * 0.28)
+          : (hProt.source !== "neutral" ? hProt.score : clamp01(mProt ?? NEUTRAL_SIGNAL));
+        protectionSum += protScore;
+        if (!protectsAlly || protScore > protectsAlly.threatScore) {
+          protectsAlly = { allyName: allyHero?.name ?? String(allyMlid), threatScore: protScore };
+        }
+      }
+
+      const avgCounter = opposingPicks.length > 0 ? counterSum / opposingPicks.length : tierWeight(tier) * 0.5 + 0.25;
+      const coverageMult = opposingPicks.length > 0 ? 0.72 + 0.28 * (enemiesCountered / opposingPicks.length) : 1;
+      const counterImpact = Number(clamp01(avgCounter * coverageMult).toFixed(4));
+      const synergyValue = actingPicks.length > 0 ? Number(clamp01(synergySum / actingPicks.length).toFixed(4)) : NEUTRAL_SIGNAL;
+      const protectionValue = actingPicks.length > 0 ? Number(clamp01(protectionSum / actingPicks.length).toFixed(4)) : 0;
+      const denyValue = opposingPicks.length > 0
+        ? Number(clamp01((banThreatSum / opposingPicks.length) * 0.65 + (banRate / 100) * 0.35).toFixed(4))
+        : Number(clamp01(banRate / 100).toFixed(4));
+
+      // Composition physics (Archetype fit, Counter-Archetype, Damage Split)
+      const dmgBonus = damageBalanceBonus(heroRow, actingHeroObjs);
+      const damageFix = dmgBonus >= 0.09;
+      const fixesDamageType = classifyHeroDamageType(heroRow);
+      const archCounter = counterArchetypeBonus(heroRow, opposingArchetypeProfiles);
+      const selfArchBoost = actingHeroObjs.length > 0
+        ? archetypeBoost(heroRow.specialities, heroRow.rolePrimary, actingArchetypeProfiles)
+        : 0;
+      const physicsBonus100 = (dmgBonus + archCounter.bonus + selfArchBoost * 0.35) * 100;
+
+      const counterPickScore = Number(clamp01(
+        counterImpact * 0.62 +
+        (tierScore / 100) * 0.18 +
+        synergyValue * 0.1 +
+        archCounter.bonus * 0.8 +
+        (fillsLane ? 0.05 : 0)
+      ).toFixed(4));
+
+      const metaRawScore =
+        tierScore * 0.40 +
+        winRate * 0.27 +
+        pickRate * 0.14 +
+        banRate * 0.07 +
+        flexValue * 0.05 +
+        (fillsLane ? 4 : 0);
       const metaScore = Number(metaRawScore.toFixed(4));
 
-      const pickRawScore = baseWeights.counterWeight * counterPickScore * 100 + baseWeights.tierWeight * tierScore + baseWeights.flexWeight * flexValue + baseWeights.banRateWeight * banRate + baseWeights.pickRateWeight * pickRate + baseWeights.winRateWeight * winRate + baseWeights.laneBonusWeight * laneBonus;
-      const pickScore = Number(pickRawScore.toFixed(4));
+      const pickRawScore =
+        baseWeights.counterWeight * counterPickScore * 100 +
+        baseWeights.tierWeight * tierScore +
+        baseWeights.flexWeight * flexValue +
+        baseWeights.banRateWeight * banRate +
+        baseWeights.pickRateWeight * pickRate +
+        baseWeights.winRateWeight * winRate +
+        baseWeights.laneBonusWeight * laneBonus +
+        (synergyValue - 0.5) * 20 +
+        physicsBonus100;
+      const pickScore = Number(Math.max(0, pickRawScore).toFixed(4));
 
-      const denialScore = denialScoreByMlid.get(mlid) ?? 0;
-      const banRawScore = denialScore * 5 + tierScore * 0.30 + banRate * 0.15 + winRate * 0.10;
+      const banRawScore =
+        protectionValue * 34 +
+        denyValue * 28 +
+        tierScore * 0.30 +
+        banRate * 0.25 +
+        winRate * 0.10;
       const banScore = Number(banRawScore.toFixed(4));
 
-      const archBoost = 0;
-
       return {
-        mlid, tierScore, stat, banRate, pickRate, winRate, lanes, flexValue,
-        coverageBoost, counterScore, synergyScore, stabilityBase, counterPickScore,
-        metaScore, pickScore, banScore, archBoost,
-        counterImpact: counterPickScore,
-        tierPower: tierScore / 100,
-        laneCoverage: coverageBoost,
-        feasibilityGain: 0,
-        denyValue: denialScore,
-        synergyValue: synergyScore / 100,
-        protectionValue: (protectionScoreByMlid.get(mlid) ?? 0) / Math.max(1, actingPicks.length),
+        mlid,
+        tier,
+        tierScore,
+        banRate,
+        pickRate,
+        winRate,
+        candLanes,
+        fillsLane,
+        damageFix,
+        fixesDamageType,
+        bestCounter,
+        bestSynergy,
+        protectsAlly,
+        deniesEnemySynergy: bestSynergyWithEnemy,
+        counteredArchetype: archCounter.counteredArchetype,
+        flexValue,
+        coverageBoost,
+        feasibilityGain: Math.max(0, Number(feasibilityGain.toFixed(4))),
+        counterPickScore,
+        metaScore,
+        pickScore,
+        banScore,
+        counterImpact,
+        tierPower: Number((tierScore / 100).toFixed(4)),
+        laneCoverage: Number(coverageBoost.toFixed(4)),
+        denyValue,
+        synergyValue,
+        protectionValue,
       };
     }).filter((r): r is NonNullable<typeof r> => r !== null);
 
     scored.sort((a, b) => b.pickScore - a.pickScore);
 
-    const usedPicks = new Set<number>();
-    const usedBans = new Set<number>();
-
-    function makeRec(row: (typeof scored)[number], score: number, kind: "meta" | "flex" | "counter" | "ban"): RecommendationRow {
-      const reasons: string[] = [];
-      if (kind === "ban") {
-        reasons.push("Targeted for denial against confirmed enemy threats.");
-      } else {
-        reasons.push(`Pick phase: ${pickPhase}. Tier: ${tierByMlid.get(row.mlid) ?? "D"}.`);
+    // Precompute what-if win prob previews only for top shortlisted picks
+    const previewCache = new Map<number, PreviewDelta | null>();
+    function getPreviewForCandidate(row: (typeof scored)[number]): PreviewDelta | null {
+      if (previewCache.has(row.mlid)) return previewCache.get(row.mlid) ?? null;
+      if (!baseWinEval) {
+        const simple = {
+          winProbDelta: 0,
+          projectedWinProb: 50,
+          fillsLane: row.fillsLane,
+          damageFix: row.damageFix,
+        };
+        previewCache.set(row.mlid, simple);
+        return simple;
       }
+      const nextAlly = turnSide === "ally" ? [...body.allyMlids, row.mlid] : body.allyMlids;
+      const nextEnemy = turnSide === "enemy" ? [...body.enemyMlids, row.mlid] : body.enemyMlids;
+      const sim = evaluateTeamWinProb({
+        allyMlids: nextAlly,
+        enemyMlids: nextEnemy,
+        heroCatalog,
+        tierMap,
+        sharedRolePoolMap,
+        counterCache,
+        synergyCache,
+        prior,
+      });
+      const baseProb = turnSide === "ally" ? baseWinEval.allyWinProb : baseWinEval.enemyWinProb;
+      const projProb = turnSide === "ally" ? sim.allyWinProb : sim.enemyWinProb;
+      const preview: PreviewDelta = {
+        winProbDelta: Number((projProb - baseProb).toFixed(1)),
+        projectedWinProb: projProb,
+        fillsLane: row.fillsLane,
+        damageFix: row.damageFix,
+      };
+      previewCache.set(row.mlid, preview);
+      return preview;
+    }
+
+    function makeRec(
+      row: (typeof scored)[number],
+      score: number,
+      kind: "meta" | "flex" | "counter" | "ban",
+      withPreview: boolean
+    ): RecommendationRow {
+      const reasons = buildTacticalReasons({
+        kind: kind === "ban" ? "ban" : "pick",
+        tier: row.tier,
+        winRatePct: row.winRate,
+        banRatePct: row.banRate,
+        fillsLane: row.fillsLane,
+        flexLanes: row.candLanes,
+        damageFix: row.damageFix,
+        fixesDamageType: row.fixesDamageType,
+        bestCounter: row.bestCounter,
+        bestSynergy: row.bestSynergy,
+        counteredArchetype: row.counteredArchetype,
+        protectsAlly: row.protectsAlly,
+        deniesEnemySynergy: row.deniesEnemySynergy,
+        isEarlyBlind: pickPhase === "meta",
+      });
+
       return {
         mlid: row.mlid,
         score: Number(score.toFixed(4)),
-        tier: tierByMlid.get(row.mlid) as Tier | undefined,
+        tier: row.tier,
         pickPhase: kind === "ban" ? undefined : pickPhase,
         reasons,
         breakdown: {
           counterImpact: row.counterImpact,
           tierPower: row.tierPower,
           laneCoverage: row.laneCoverage,
-          flexValue: row.flexValue / 100,
+          flexValue: Number((row.flexValue / 100).toFixed(4)),
           feasibilityGain: row.feasibilityGain,
           denyValue: row.denyValue,
           synergyValue: row.synergyValue,
           denialValue: row.denyValue,
           protectionValue: row.protectionValue,
         },
-        preview: null,
+        preview: withPreview && kind !== "ban" ? getPreviewForCandidate(row) : null,
       };
     }
 
-    // Recommended picks
-    const recommendedPicks: RecommendationRow[] = [];
-    for (const row of scored) {
-      if (recommendedPicks.length >= PICK_REC_COUNT) break;
-      if (usedPicks.has(row.mlid)) continue;
-      usedPicks.add(row.mlid);
-      recommendedPicks.push(makeRec(row, row.pickScore, pickPhase));
-    }
+    const recommendedPicks = scored.slice(0, PICK_REC_COUNT).map((row) => makeRec(row, row.pickScore, pickPhase, true));
+    const recommendedBans = [...scored]
+      .sort((a, b) => b.banScore - a.banScore)
+      .slice(0, BAN_REC_COUNT)
+      .map((row) => makeRec(row, row.banScore, "ban", false));
+    const recommendedMetaPicks = [...scored]
+      .sort((a, b) => b.metaScore - a.metaScore)
+      .slice(0, PICK_REC_COUNT)
+      .map((row) => makeRec(row, row.metaScore, "meta", true));
+    const recommendedCounterPicks = [...scored]
+      .sort((a, b) => b.counterPickScore - a.counterPickScore)
+      .slice(0, PICK_REC_COUNT)
+      .map((row) => makeRec(row, row.counterPickScore * 100, "counter", true));
 
-    // Recommended bans
-    const banScored = [...scored].sort((a, b) => b.banScore - a.banScore);
-    const recommendedBans: RecommendationRow[] = [];
-    for (const row of banScored) {
-      if (recommendedBans.length >= BAN_REC_COUNT) break;
-      if (usedBans.has(row.mlid)) continue;
-      usedBans.add(row.mlid);
-      recommendedBans.push(makeRec(row, row.banScore, "ban"));
-    }
-
-    // Meta picks (sorted by meta score)
-    const metaScored = [...scored].sort((a, b) => b.metaScore - a.metaScore);
-    const recommendedMetaPicks: RecommendationRow[] = [];
-    for (const row of metaScored) {
-      if (recommendedMetaPicks.length >= PICK_REC_COUNT) break;
-      recommendedMetaPicks.push(makeRec(row, row.metaScore, "meta"));
-    }
-
-    // Counter picks (sorted by counter score)
-    const counterScored = [...scored].sort((a, b) => b.counterPickScore - a.counterPickScore);
-    const recommendedCounterPicks: RecommendationRow[] = [];
-    for (const row of counterScored) {
-      if (recommendedCounterPicks.length >= PICK_REC_COUNT) break;
-      recommendedCounterPicks.push(makeRec(row, row.counterPickScore, "counter"));
-    }
-
-    // Draft probability
-    const allyTierPower = body.allyMlids.reduce((s, m) => s + tierNumeric(tierByMlid.get(m)), 0);
-    const enemyTierPower = body.enemyMlids.reduce((s, m) => s + tierNumeric(tierByMlid.get(m)), 0);
-    const diff = allyTierPower - enemyTierPower;
-    const allyWinProb = Number((1 / (1 + Math.exp(-diff / LOGISTIC_DIVISOR)) * 100).toFixed(1));
-    const enemyWinProb = Number((100 - allyWinProb).toFixed(1));
-
-    const totalMaps = 0;
+    const totalMaps = rankStatsMap.size + prior.totalCommunityVotes + prior.totalProMaps;
     const capabilities = buildEngineCapabilities(totalMaps);
     const readiness = buildEngineReadiness(totalMaps);
     const degradedReason = buildDegradedReason(totalMaps);
 
     const notes: string[] = [];
+    if (actingDamageBalance.warning) {
+      notes.push(actingDamageBalance.warning);
+    }
     if (actingMissingRoles.size > 0) {
       notes.push(`Missing lanes: ${Array.from(actingMissingRoles).join(", ")}.`);
+    }
+    if (actingArchetype && actingArchetype.primary !== "balanced") {
+      notes.push(`Team identity: ${actingArchetype.primary} (${Math.round(actingArchetype.confidence * 100)}%).`);
     }
 
     return {
@@ -964,12 +1283,18 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
       recommendedMetaPicks,
       recommendedCounterPicks,
       notes,
-      archetype: null,
-      draftProbability: { allyWinProb, enemyWinProb, confidence: communityReliability },
+      archetype: actingArchetype,
+      draftProbability: baseWinEval
+        ? {
+            allyWinProb: baseWinEval.allyWinProb,
+            enemyWinProb: baseWinEval.enemyWinProb,
+            confidence: baseWinEval.confidence,
+          }
+        : null,
       dataset: {
         engine: engineId,
         totalMaps,
-        generatedAt: new Date().toISOString(),
+        generatedAt: new Date(prior.loadedAt).toISOString(),
         unmatchedHeroes: [],
         readiness,
         capabilities,
@@ -989,8 +1314,14 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
     const ally = body.allyMlids.slice().sort((a, b) => a - b);
     const enemy = body.enemyMlids.slice().sort((a, b) => a - b);
 
-    const tierMap = await loadTierMap();
-    const rolePoolMap = await loadRolePoolMap();
+    const [heroCatalog, tierMap, rolePoolMap, counterCache, synergyCache, prior] = await Promise.all([
+      loadHeroCatalog(),
+      loadTierMap(),
+      loadRolePoolMap(),
+      loadCounterMatrixMap(),
+      loadSynergyMatrixMap(),
+      loadConsensusPrior(),
+    ]);
 
     const rolePoolEntries = Array.from(rolePoolMap.entries()).map(([mlid, entries]) => ({
       mlid,
@@ -998,101 +1329,98 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
     }));
     const sharedRolePoolMap = buildRolePoolMap(rolePoolEntries);
 
-    const allyTierPower = ally.reduce((sum, mlid) => sum + tierWeight(tierMap.get(mlid)), 0);
-    const enemyTierPower = enemy.reduce((sum, mlid) => sum + tierWeight(tierMap.get(mlid)), 0);
+    const evalRes = evaluateTeamWinProb({
+      allyMlids: ally,
+      enemyMlids: enemy,
+      heroCatalog,
+      tierMap,
+      sharedRolePoolMap,
+      counterCache,
+      synergyCache,
+      prior,
+    });
 
-    const [allyCounterRows, enemyCounterRows] = await Promise.all([
-      db.execute<{ counter_mlid: number; enemy_mlid: number; score: number }>(sql`
-        SELECT counter_mlid, enemy_mlid, score::float8 AS score
-        FROM counter_matrix WHERE timeframe = ${timeframe}
-        AND counter_mlid = ANY(${sql.raw(safeArrayLiteral(ally))})
-        AND enemy_mlid = ANY(${sql.raw(safeArrayLiteral(enemy))}) LIMIT 500
-      `),
-      db.execute<{ counter_mlid: number; enemy_mlid: number; score: number }>(sql`
-        SELECT counter_mlid, enemy_mlid, score::float8 AS score
-        FROM counter_matrix WHERE timeframe = ${timeframe}
-        AND counter_mlid = ANY(${sql.raw(safeArrayLiteral(enemy))})
-        AND enemy_mlid = ANY(${sql.raw(safeArrayLiteral(ally))}) LIMIT 500
-      `),
-    ]);
+    const diff = evalRes.allyScore - evalRes.enemyScore;
+    const verdict = Math.abs(diff) < 1.8
+      ? "Balanced draft"
+      : diff > 0
+        ? "Ally draft advantage"
+        : "Enemy draft advantage";
 
-    const allyCounterEdge = allyCounterRows.rows.length > 0
-      ? allyCounterRows.rows.reduce((s, r) => s + Number(r.score), 0) / allyCounterRows.rows.length
-      : NEUTRAL_SIGNAL;
-    const enemyCounterEdge = enemyCounterRows.rows.length > 0
-      ? enemyCounterRows.rows.reduce((s, r) => s + Number(r.score), 0) / enemyCounterRows.rows.length
-      : NEUTRAL_SIGNAL;
+    const buildTopPairs = (src: number[], target: number[]) => {
+      const pairs: Array<{ counterMlid: number; enemyMlid: number; score: number }> = [];
+      for (const c of src) {
+        for (const e of target) {
+          const h = resolveHierarchicalCounter(prior, null, c, e, false);
+          const m = counterCache.byPair.get(counterPairKey(c, e));
+          const s = m !== undefined && h.source !== "neutral" ? clamp01(h.score * 0.72 + m * 0.28) : (h.source !== "neutral" ? h.score : (m ?? NEUTRAL_SIGNAL));
+          if (s >= 0.52) pairs.push({ counterMlid: c, enemyMlid: e, score: Number(s.toFixed(4)) });
+        }
+      }
+      return pairs.sort((a, b) => b.score - a.score).slice(0, 4);
+    };
 
-    const allyFeasibility = evaluateDraftFeasibility(ally, sharedRolePoolMap);
-    const enemyFeasibility = evaluateDraftFeasibility(enemy, sharedRolePoolMap);
+    const allyTopCounters = buildTopPairs(ally, enemy);
+    const enemyTopCounters = buildTopPairs(enemy, ally);
 
-    const allyLaneComfort = body.allyLaneMlids && body.allyLaneMlids.length === 5 ? 3 : 0;
-    const enemyLaneComfort = body.enemyLaneMlids && body.enemyLaneMlids.length === 5 ? 3 : 0;
+    const keyFactors: string[] = [];
+    if (evalRes.allyDmg.warning) keyFactors.push(`Ally warning: ${evalRes.allyDmg.warning}`);
+    if (evalRes.enemyDmg.warning) keyFactors.push(`Enemy note: ${evalRes.enemyDmg.warning}`);
+    if (allyTopCounters[0]) {
+      const cName = heroCatalog.get(allyTopCounters[0].counterMlid)?.name ?? allyTopCounters[0].counterMlid;
+      const eName = heroCatalog.get(allyTopCounters[0].enemyMlid)?.name ?? allyTopCounters[0].enemyMlid;
+      keyFactors.push(`${cName} holds a ${Math.round(allyTopCounters[0].score * 100)}% counter edge vs ${eName}.`);
+    }
+    if (Math.abs(evalRes.allyCounterEdge - evalRes.enemyCounterEdge) >= 0.05) {
+      keyFactors.push(evalRes.allyCounterEdge > evalRes.enemyCounterEdge
+        ? "Ally lineup holds overall stronger counter interactions."
+        : "Enemy lineup holds overall stronger counter interactions.");
+    }
+    if (Math.abs(evalRes.allySynergy - evalRes.enemySynergy) >= 0.05) {
+      keyFactors.push(evalRes.allySynergy > evalRes.enemySynergy
+        ? "Ally shows stronger duo synergy across picks."
+        : "Enemy shows stronger duo synergy across picks.");
+    }
+    if (evalRes.allyFeas.missingRoles.length > 0 && ally.length >= 4) {
+      keyFactors.push(`Ally still missing: ${evalRes.allyFeas.missingRoles.join(", ")}.`);
+    }
+    if (keyFactors.length === 0) {
+      keyFactors.push("Both drafts are closely matched on tier power, counters, and lane balance.");
+    }
 
-    const TIER_WEIGHT = 14;
-    const COUNTER_WEIGHT = 35;
-
-    const allyBaseScore = allyTierPower * TIER_WEIGHT + allyCounterEdge * COUNTER_WEIGHT;
-    const enemyBaseScore = enemyTierPower * TIER_WEIGHT + enemyCounterEdge * COUNTER_WEIGHT;
-
-    const allyRiskPenalty = allyFeasibility.missingRoles.length * MISSING_LANE_PENALTY + (allyFeasibility.unassignedHeroes?.length ?? 0) * UNRESOLVED_FLEX_PENALTY;
-    const enemyRiskPenalty = enemyFeasibility.missingRoles.length * MISSING_LANE_PENALTY + (enemyFeasibility.unassignedHeroes?.length ?? 0) * UNRESOLVED_FLEX_PENALTY;
-
-    const allyScore = Math.max(0, allyBaseScore - allyRiskPenalty + allyLaneComfort * LANE_COMFORT_WEIGHT);
-    const enemyScore = Math.max(0, enemyBaseScore - enemyRiskPenalty + enemyLaneComfort * LANE_COMFORT_WEIGHT);
-    const diff = allyScore - enemyScore;
-    const allyWinProb = Number(((1 / (1 + Math.exp(-(diff / LOGISTIC_DIVISOR)))) * 100).toFixed(1));
-    const enemyWinProb = Number((100 - allyWinProb).toFixed(1));
-
-    const verdict = Math.abs(diff) < 2 ? "Balanced draft" : diff > 0 ? "Ally draft advantage" : "Enemy draft advantage";
-
-    const allyTopCounters = allyCounterRows.rows.slice(0, 4).map((r) => ({ counterMlid: r.counter_mlid, enemyMlid: r.enemy_mlid, score: Number(r.score.toFixed(4)) }));
-    const enemyTopCounters = enemyCounterRows.rows.slice(0, 4).map((r) => ({ counterMlid: r.counter_mlid, enemyMlid: r.enemy_mlid, score: Number(r.score.toFixed(4)) }));
-
-    const totalMaps = 0;
+    const totalMaps = Math.max(heroCatalog.size, prior.totalCommunityVotes + prior.totalProMaps);
     const capabilities = buildEngineCapabilities(totalMaps);
     const readiness = buildEngineReadiness(totalMaps);
 
-    const keyFactors: string[] = [];
-    if (Math.abs(allyCounterEdge - enemyCounterEdge) >= 0.08) {
-      keyFactors.push(allyCounterEdge > enemyCounterEdge ? "Ally has stronger counter interactions." : "Enemy has stronger counter interactions.");
-    }
-    if (Math.abs(allyTierPower - enemyTierPower) >= 2) {
-      keyFactors.push(allyTierPower > enemyTierPower ? "Ally has higher tier-weighted core." : "Enemy has higher tier-weighted core.");
-    }
-    if (keyFactors.length === 0) {
-      keyFactors.push("Both drafts are structurally close.");
-    }
-
     return {
       verdict,
-      allyScore: Number(allyScore.toFixed(2)),
-      enemyScore: Number(enemyScore.toFixed(2)),
-      allyWinProb,
-      enemyWinProb,
-      confidence: 0,
+      allyScore: evalRes.allyScore,
+      enemyScore: evalRes.enemyScore,
+      allyWinProb: evalRes.allyWinProb,
+      enemyWinProb: evalRes.enemyWinProb,
+      confidence: evalRes.confidence,
       components: {
-        allyTierPower: Number(allyTierPower.toFixed(2)),
-        enemyTierPower: Number(enemyTierPower.toFixed(2)),
-        allyCounterEdge: Number(allyCounterEdge.toFixed(4)),
-        enemyCounterEdge: Number(enemyCounterEdge.toFixed(4)),
-        allySynergy: 0,
-        enemySynergy: 0,
+        allyTierPower: Number(ally.reduce((sum, mlid) => sum + tierWeight(tierMap.get(mlid)), 0).toFixed(2)),
+        enemyTierPower: Number(enemy.reduce((sum, mlid) => sum + tierWeight(tierMap.get(mlid)), 0).toFixed(2)),
+        allyCounterEdge: Number(evalRes.allyCounterEdge.toFixed(4)),
+        enemyCounterEdge: Number(evalRes.enemyCounterEdge.toFixed(4)),
+        allySynergy: Number(evalRes.allySynergy.toFixed(4)),
+        enemySynergy: Number(evalRes.enemySynergy.toFixed(4)),
       },
       details: {
         ally: {
-          coveredLanes: Object.keys(allyFeasibility.assignment) as DraftLane[],
-          missingLanes: allyFeasibility.missingRoles,
+          coveredLanes: Object.keys(evalRes.allyFeas.assignment) as DraftLane[],
+          missingLanes: evalRes.allyFeas.missingRoles,
           topCounterPairs: allyTopCounters,
           tierCounts: buildTierCounts(ally, tierMap),
         },
         enemy: {
-          coveredLanes: Object.keys(enemyFeasibility.assignment) as DraftLane[],
-          missingLanes: enemyFeasibility.missingRoles,
+          coveredLanes: Object.keys(evalRes.enemyFeas.assignment) as DraftLane[],
+          missingLanes: evalRes.enemyFeas.missingRoles,
           topCounterPairs: enemyTopCounters,
           tierCounts: buildTierCounts(enemy, tierMap),
         },
-        keyFactors,
+        keyFactors: keyFactors.slice(0, 5),
       },
       dataset: {
         engine: engineId,

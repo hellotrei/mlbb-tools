@@ -543,7 +543,7 @@ function registerTournamentRoutes(config: TournamentRouteRegistration) {
   app.get(`/counters/${slug}/:mlid`, zValidator("param", tournamentCounterParamsSchema), async (c) => {
     const { mlid } = c.req.valid("param");
     setPublicCache(c, 900, 1800);
-    const cacheKey = `counters:${slug}:${mlid}`;
+    const cacheKey = `counters:${slug}:v2:${mlid}`;
     const cached = await cacheGet(cacheKey);
     if (cached) return c.json(cached as Record<string, unknown>);
 
@@ -554,7 +554,7 @@ function registerTournamentRoutes(config: TournamentRouteRegistration) {
 
   app.post(`/draft/${slug}/analyze`, zValidator("json", draftAnalyzeBodySchema), async (c) => {
     const body = c.req.valid("json") as DraftAnalyzeBody;
-    const cacheKey = `draft:${slug}:analyze:${stableHash(JSON.stringify(body))}`;
+    const cacheKey = `draft:${slug}:analyze:v2:${stableHash(JSON.stringify(body))}`;
     const cached = await cacheGet(cacheKey);
     if (cached) return c.json(cached as Record<string, unknown>);
 
@@ -572,7 +572,7 @@ function registerTournamentRoutes(config: TournamentRouteRegistration) {
 
   app.post(`/draft/${slug}/matchup`, zValidator("json", draftMatchupBodySchema), async (c) => {
     const body = c.req.valid("json");
-    const cacheKey = `draft:${slug}:matchup:${stableHash(JSON.stringify(body))}`;
+    const cacheKey = `draft:${slug}:matchup:v2:${stableHash(JSON.stringify(body))}`;
     const cached = await cacheGet(cacheKey);
     if (cached) return c.json(cached as Record<string, unknown>);
 

@@ -1,7 +1,24 @@
 import { asc, desc } from "drizzle-orm";
 import { db, heroRolePool, heroes } from "@mlbb/db";
 import type { DraftAnalyzeBody, DraftLane, Tier } from "@mlbb/shared";
+import {
+  analyzeDamageBalance,
+  buildTacticalReasons,
+  classifyCounterRelation,
+  classifyHeroDamageType,
+  computeCalibratedWinProb,
+  counterArchetypeBonus,
+  damageBalanceBonus,
+  detectArchetypes,
+  summarizeArchetype
+} from "@mlbb/shared";
 import { cacheGet, cacheSet } from "./cache.js";
+import {
+  loadConsensusPrior,
+  resolveHierarchicalCounter,
+  resolveHierarchicalSynergy,
+  type ConsensusPrior
+} from "./consensus-prior.js";
 
 export type TournamentEngineConfig = {
   pages: readonly string[];
@@ -159,6 +176,13 @@ type PersistedTournamentDataset = {
   unmatchedHeroTokens: string[];
 };
 
+type PreviewDelta = {
+  winProbDelta: number;
+  projectedWinProb: number;
+  fillsLane?: string | null;
+  damageFix?: boolean;
+};
+
 type RecommendationRow = {
   mlid: number;
   score: number;
@@ -176,7 +200,7 @@ type RecommendationRow = {
     denialValue?: number;
     protectionValue?: number;
   };
-  preview: null;
+  preview: PreviewDelta | null;
 };
 
 type AnalyzeResponse = {
@@ -185,7 +209,7 @@ type AnalyzeResponse = {
   recommendedMetaPicks: RecommendationRow[];
   recommendedCounterPicks: RecommendationRow[];
   notes: string[];
-  archetype: null;
+  archetype: { primary: string; confidence: number; secondary: string | null } | null;
   draftProbability: {
     allyWinProb: number;
     enemyWinProb: number;
@@ -257,7 +281,7 @@ type HeroProfile = {
   };
   statistic: {
     timeframe: string;
-    rankScope: "tournament";
+    rankScope: "tournament" | "community";
     winRate: number;
     pickRate: number;
     banRate: number;
@@ -269,7 +293,7 @@ type HeroProfile = {
   };
   tier: {
     timeframe: string;
-    rankScope: "tournament";
+    rankScope: "tournament" | "community";
     tier: Tier;
     score: number;
   };
@@ -957,6 +981,16 @@ async function loadHeroRows() {
   return { heroesBySlug, heroesByMlid, rolePoolByMlid };
 }
 
+let heroCatalogLiteCache: { expiresAt: number; data: Map<number, HeroRow> } | null = null;
+async function getHeroCatalogLite(): Promise<Map<number, HeroRow>> {
+  if (heroCatalogLiteCache && heroCatalogLiteCache.expiresAt > Date.now()) {
+    return heroCatalogLiteCache.data;
+  }
+  const { heroesByMlid } = await loadHeroRows();
+  heroCatalogLiteCache = { expiresAt: Date.now() + STATUS_TTL_MS, data: heroesByMlid };
+  return heroesByMlid;
+}
+
 function resolveHeroMlids(
   tokens: string[],
   heroesBySlug: Map<string, HeroRow>,
@@ -1443,7 +1477,7 @@ function enemyThreatWeight(dataset: TournamentDataset, enemyMlid: number, enemyT
   const teamSynergy = enemyTeamMlids
     .filter((mlid) => mlid !== enemyMlid)
     .map((mlid) => getSynergyPair(dataset, enemyMlid, mlid))
-    .filter(Boolean);
+    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
   const synergyThreat = teamSynergy.length > 0
     ? average(teamSynergy.map((entry) => entry?.score ?? NEUTRAL_SIGNAL))
     : NEUTRAL_SIGNAL;
@@ -1864,10 +1898,7 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
     };
   }
 
-  async function getDataset() {
-    if (datasetCache && datasetCache.expiresAt > Date.now()) {
-      return datasetCache.data;
-    }
+  function triggerBackgroundRefresh() {
     if (datasetPending) {
       return datasetPending;
     }
@@ -1893,6 +1924,22 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
         datasetPending = null;
       });
     return datasetPending;
+  }
+
+  async function getDataset() {
+    if (datasetCache && datasetCache.expiresAt > Date.now()) {
+      return datasetCache.data;
+    }
+    const persisted = await getCachedDataset();
+    if (persisted) {
+      datasetCache = { expiresAt: Date.now() + STATUS_TTL_MS, data: persisted };
+      const ageMs = Date.now() - Date.parse(persisted.generatedAt);
+      if (!Number.isFinite(ageMs) || ageMs > CACHE_TTL_MS) {
+        void triggerBackgroundRefresh().catch(() => undefined);
+      }
+      return persisted;
+    }
+    return triggerBackgroundRefresh();
   }
 
   async function getStatus(): Promise<EngineStatus> {
@@ -1940,18 +1987,25 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
   }
 
   async function getHeroCounters(mlid: number): Promise<{ items: Array<{ enemyMlid: number; score: number; matches: number; wins: number; sameLaneMatches: number; protectionBans: number }> }> {
-    const dataset = await getDataset();
-    const items = Array.from(dataset.counterPairs.values())
-      .filter((entry) => entry.candidateMlid === mlid)
+    const [dataset, prior] = await Promise.all([getDataset(), loadConsensusPrior()]);
+    const items = Array.from(dataset.heroes.values())
+      .filter((candidate) => candidate.hero.mlid !== mlid)
+      .map((candidate) => {
+        const localPair = getCounterPair(dataset, candidate.hero.mlid, mlid);
+        const hierarchical = resolveHierarchicalCounter(prior, localPair, candidate.hero.mlid, mlid, true);
+        if (hierarchical.source === "neutral" && !localPair) return null;
+        return {
+          enemyMlid: candidate.hero.mlid,
+          score: Number(hierarchical.score.toFixed(4)),
+          matches: localPair?.matches ?? hierarchical.proMatches + hierarchical.communityVotes,
+          wins: localPair?.wins ?? Math.round(hierarchical.score * Math.max(1, hierarchical.proMatches)),
+          sameLaneMatches: localPair?.sameLaneMatches ?? hierarchical.sameLaneMatches,
+          protectionBans: localPair?.protectionBans ?? 0
+        };
+      })
+      .filter((row): row is NonNullable<typeof row> => Boolean(row))
       .sort((left, right) => right.score - left.score)
-      .map((entry) => ({
-        enemyMlid: entry.enemyMlid,
-        score: Number(entry.score.toFixed(4)),
-        matches: entry.matches,
-        wins: entry.wins,
-        sameLaneMatches: entry.sameLaneMatches,
-        protectionBans: entry.protectionBans
-      }));
+      .slice(0, 25);
     return { items };
   }
 
@@ -2030,8 +2084,119 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
     };
   }
 
+  function evaluateTournamentTeamWinProb(
+    dataset: TournamentDataset,
+    prior: ConsensusPrior,
+    heroCatalog: Map<number, HeroRow>,
+    allyMlids: number[],
+    enemyMlids: number[],
+    useObservedCounters: boolean
+  ) {
+    const allyHeroes = allyMlids
+      .map((m) => getHeroAggregate(dataset, m)?.hero ?? heroCatalog.get(m))
+      .filter((h): h is HeroRow => Boolean(h));
+    const enemyHeroes = enemyMlids
+      .map((m) => getHeroAggregate(dataset, m)?.hero ?? heroCatalog.get(m))
+      .filter((h): h is HeroRow => Boolean(h));
+
+    const allyTierAvg = allyMlids.length > 0
+      ? average(allyMlids.map((m) => tierNumeric(getHeroAggregate(dataset, m)?.tier)))
+      : NEUTRAL_SIGNAL;
+    const enemyTierAvg = enemyMlids.length > 0
+      ? average(enemyMlids.map((m) => tierNumeric(getHeroAggregate(dataset, m)?.tier)))
+      : NEUTRAL_SIGNAL;
+
+    const signalConfs: number[] = [];
+    let allyCounterEdge = NEUTRAL_SIGNAL;
+    let enemyCounterEdge = NEUTRAL_SIGNAL;
+
+    if (useObservedCounters && allyMlids.length > 0 && enemyMlids.length > 0) {
+      const allyPairs = allyMlids.flatMap((allyMlid) =>
+        enemyMlids.map((enemyMlid) => {
+          const h = resolveHierarchicalCounter(prior, getCounterPair(dataset, allyMlid, enemyMlid), allyMlid, enemyMlid, true);
+          signalConfs.push(h.confidence);
+          return h.score;
+        })
+      );
+      const enemyPairs = enemyMlids.flatMap((enemyMlid) =>
+        allyMlids.map((allyMlid) => {
+          const h = resolveHierarchicalCounter(prior, getCounterPair(dataset, enemyMlid, allyMlid), enemyMlid, allyMlid, true);
+          signalConfs.push(h.confidence);
+          return h.score;
+        })
+      );
+      allyCounterEdge = average(allyPairs);
+      enemyCounterEdge = average(enemyPairs);
+    }
+
+    const computeTeamSynergy = (mlids: number[]) => {
+      if (!useObservedCounters || mlids.length < 2) return NEUTRAL_SIGNAL;
+      const scores: number[] = [];
+      for (let i = 0; i < mlids.length; i += 1) {
+        for (let j = i + 1; j < mlids.length; j += 1) {
+          const a = mlids[i]!;
+          const b = mlids[j]!;
+          const h = resolveHierarchicalSynergy(prior, getSynergyPair(dataset, a, b), a, b, true);
+          signalConfs.push(h.confidence);
+          scores.push(h.score);
+        }
+      }
+      return scores.length > 0 ? average(scores) : NEUTRAL_SIGNAL;
+    };
+
+    const allySynergy = computeTeamSynergy(allyMlids);
+    const enemySynergy = computeTeamSynergy(enemyMlids);
+
+    const allyCoverage = teamCoverage(dataset, allyMlids);
+    const enemyCoverage = teamCoverage(dataset, enemyMlids);
+    const allyLaneRatio = allyMlids.length > 0 ? clamp01(allyCoverage.covered.length / Math.min(5, allyMlids.length)) : 1;
+    const enemyLaneRatio = enemyMlids.length > 0 ? clamp01(enemyCoverage.covered.length / Math.min(5, enemyMlids.length)) : 1;
+
+    const allyDmg = analyzeDamageBalance(allyHeroes);
+    const enemyDmg = analyzeDamageBalance(enemyHeroes);
+
+    const enemyArchProfiles = detectArchetypes(enemyHeroes);
+    const allyArchProfiles = detectArchetypes(allyHeroes);
+    const allyArchetypeEdge = allyHeroes.length > 0 && enemyHeroes.length > 0
+      ? average(allyHeroes.map((h) => counterArchetypeBonus(h, enemyArchProfiles).bonus))
+      : 0;
+    const enemyArchetypeEdge = allyHeroes.length > 0 && enemyHeroes.length > 0
+      ? average(enemyHeroes.map((h) => counterArchetypeBonus(h, allyArchProfiles).bonus))
+      : 0;
+
+    const avgSignalConf = signalConfs.length > 0 ? average(signalConfs) : 0.35;
+    const calibrated = computeCalibratedWinProb({
+      allyTierAvg,
+      enemyTierAvg,
+      allyCounterEdge,
+      enemyCounterEdge,
+      allySynergy,
+      enemySynergy,
+      allyLaneRatio,
+      enemyLaneRatio,
+      allyDamagePenalty: allyDmg.penalty,
+      enemyDamagePenalty: enemyDmg.penalty,
+      allyArchetypeEdge,
+      enemyArchetypeEdge,
+      totalPicks: allyMlids.length + enemyMlids.length,
+      signalConfidence: avgSignalConf
+    });
+
+    return {
+      ...calibrated,
+      allyCounterEdge,
+      enemyCounterEdge,
+      allySynergy,
+      enemySynergy,
+      allyCoverage,
+      enemyCoverage,
+      allyDmg,
+      enemyDmg
+    };
+  }
+
   async function analyzeDraft(body: DraftAnalyzeBody): Promise<AnalyzeResponse> {
-    const dataset = await getDataset();
+    const [dataset, prior, heroCatalog] = await Promise.all([getDataset(), loadConsensusPrior(), getHeroCatalogLite()]);
     const capabilities = buildEngineCapabilities(dataset.totalMaps);
     const readiness = buildEngineReadiness(dataset.totalMaps);
     const degradedReason = buildDegradedReason(dataset.totalMaps);
@@ -2049,6 +2214,16 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
     const pickNumber = actingMlids.length + 1;
     const pickPhase = currentPickPhase(pickNumber);
     const weights = phaseWeightsForPick(pickNumber);
+
+    const actingHeroObjs = actingMlids
+      .map((m) => getHeroAggregate(dataset, m)?.hero ?? heroCatalog.get(m))
+      .filter((h): h is HeroRow => Boolean(h));
+    const opposingHeroObjs = opposingMlids
+      .map((m) => getHeroAggregate(dataset, m)?.hero ?? heroCatalog.get(m))
+      .filter((h): h is HeroRow => Boolean(h));
+    const actingArchetype = summarizeArchetype(actingHeroObjs);
+    const opposingArchetypes = detectArchetypes(opposingHeroObjs);
+    const actingDmgBalance = analyzeDamageBalance(actingHeroObjs);
 
     const scoredRows = Array.from(dataset.heroes.values())
       .filter((aggregate) => !banned.has(aggregate.hero.mlid))
@@ -2072,44 +2247,61 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
           aggregate.flexValue * 0.1
         );
 
-        const counterSignals = capabilities.counter
-          ? opposingMlids.map((enemyMlid) => getCounterPair(dataset, aggregate.hero.mlid, enemyMlid)).filter(Boolean)
+        const resolvedCounters = capabilities.counter
+          ? opposingMlids.map((enemyMlid) => {
+              const localPair = getCounterPair(dataset, aggregate.hero.mlid, enemyMlid);
+              const hierarchical = resolveHierarchicalCounter(prior, localPair, aggregate.hero.mlid, enemyMlid, true);
+              const enemyAgg = getHeroAggregate(dataset, enemyMlid);
+              const enemyLanes = enemyAgg?.rolePool.map((r) => r.lane) ?? enemyAgg?.hero.lanes ?? [];
+              return {
+                enemyMlid,
+                enemyName: enemyAgg?.hero.name ?? String(enemyMlid),
+                relation: classifyCounterRelation(lanes, enemyLanes),
+                localPair,
+                ...hierarchical
+              };
+            })
           : [];
-        const synergySignals = capabilities.counter
-          ? actingMlids.map((allyMlid) => getSynergyPair(dataset, aggregate.hero.mlid, allyMlid)).filter(Boolean)
+        const resolvedSynergies = capabilities.counter
+          ? actingMlids.map((allyMlid) => {
+              const localPair = getSynergyPair(dataset, aggregate.hero.mlid, allyMlid);
+              const hierarchical = resolveHierarchicalSynergy(prior, localPair, aggregate.hero.mlid, allyMlid, true);
+              const allyAgg = getHeroAggregate(dataset, allyMlid);
+              return {
+                allyMlid,
+                allyName: allyAgg?.hero.name ?? String(allyMlid),
+                ...hierarchical
+              };
+            })
           : [];
-        const counterConfidence = counterSignals.length > 0
-          ? average(counterSignals.map((entry) => sampleConfidence(entry.matches)))
+
+        const counterConfidence = resolvedCounters.length > 0
+          ? average(resolvedCounters.map((entry) => entry.confidence))
           : 0;
-        const sameLaneCounterBoost = counterSignals.length > 0
-          ? average(counterSignals.map((entry) => {
-              if (!entry || entry.sameLaneMatches <= 0) return 0;
-              return clamp01(entry.sameLaneMatches / Math.max(1, entry.matches));
+        const sameLaneCounterBoost = resolvedCounters.length > 0
+          ? average(resolvedCounters.map((entry) => {
+              const denom = Math.max(1, entry.localMatches + entry.proMatches);
+              if (entry.sameLaneMatches > 0) return clamp01(entry.sameLaneMatches / denom);
+              return entry.relation === "lane" && entry.score >= 0.54 ? 0.35 : 0;
             }))
           : 0;
-        const synergyConfidence = synergySignals.length > 0
-          ? average(synergySignals.map((entry) => sampleConfidence(entry.matches)))
+        const synergyConfidence = resolvedSynergies.length > 0
+          ? average(resolvedSynergies.map((entry) => entry.confidence))
           : 0;
         const counterImpact = capabilities.counter && opposingMlids.length > 0
           ? clamp01(
-              NEUTRAL_SIGNAL * (1 - counterConfidence) +
-              clamp01(
-                average(opposingMlids.map((enemyMlid, index) => {
-                  const weight = enemyCounterWeights[index] ?? 0.7;
-                  const entry = getCounterPair(dataset, aggregate.hero.mlid, enemyMlid);
-                  return (entry?.score ?? NEUTRAL_SIGNAL) * weight;
-                })) * 0.82 +
-                sameLaneCounterBoost * 0.18
-              ) * counterConfidence
+              average(resolvedCounters.map((entry, index) => {
+                const weight = enemyCounterWeights[index] ?? 0.7;
+                return entry.score * weight;
+              })) * 0.84 +
+              sameLaneCounterBoost * 0.16
             )
           : metaPower;
         const synergyValue = capabilities.counter && actingMlids.length > 0
-          ? clamp01(
-              NEUTRAL_SIGNAL * (1 - synergyConfidence) +
-              average(synergySignals.map((entry) => entry?.score ?? NEUTRAL_SIGNAL)) * synergyConfidence
-            )
+          ? clamp01(average(resolvedSynergies.map((entry) => entry.score)))
           : NEUTRAL_SIGNAL;
 
+        const firstMissingMatch = actingCoverage.missing.find((lane) => lanes.includes(lane)) ?? null;
         const coverageHits = actingCoverage.missing.filter((lane) => lanes.includes(lane)).length;
         const coverageGain = actingCoverage.missing.length > 0
           ? coverageHits / actingCoverage.missing.length
@@ -2117,10 +2309,10 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
         const laneCoverage = coverageHits > 0 ? 1 : lanes.length > 0 ? 0.65 : 0;
 
         const protectionValue = capabilities.counter && opposingMlids.length > 0
-          ? clamp01(average(counterSignals.map((entry) => {
-              if (!entry) return 0;
-              return entry.protectionBans > 0
-                ? clamp01(entry.protectionBans / Math.max(1, dataset.totalMaps * 0.2))
+          ? clamp01(average(resolvedCounters.map((entry) => {
+              const pBans = entry.localPair?.protectionBans ?? 0;
+              return pBans > 0
+                ? clamp01(pBans / Math.max(1, dataset.totalMaps * 0.2))
                 : 0;
             })) * counterConfidence)
           : 0;
@@ -2129,6 +2321,11 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
           aggregate.banRate / 100 * 0.55 +
           protectionValue * 0.45
         );
+
+        const dmgBonus = damageBalanceBonus(aggregate.hero, actingHeroObjs);
+        const damageFix = dmgBonus >= 0.09;
+        const fixesDamageType = classifyHeroDamageType(aggregate.hero);
+        const archCounter = counterArchetypeBonus(aggregate.hero, opposingArchetypes);
 
         const earlyBlindPenalty = pickPhase === "meta"
           ? clamp01((1 - blindSafety) * 0.18 + Math.max(0, counterImpact - metaPower) * 0.08)
@@ -2147,6 +2344,8 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
           trioFit * 0.08 +
           availability * 0.08 +
           sideValue * 0.06 +
+          dmgBonus * 0.35 +
+          archCounter.bonus * 0.35 +
           lateReactiveBonus -
           earlyBlindPenalty
         );
@@ -2159,19 +2358,34 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
           coverageGain * 0.06 +
           availability * 0.1 +
           sideValue * 0.08 +
+          archCounter.bonus * 0.4 +
           lateReactiveBonus * 0.6 -
           earlyBlindPenalty * 0.3
         );
 
+        const allyProtectionCandidates = actingMlids.map((allyMlid) => {
+          const h = resolveHierarchicalCounter(prior, getCounterPair(dataset, aggregate.hero.mlid, allyMlid), aggregate.hero.mlid, allyMlid, true);
+          return {
+            allyName: getHeroAggregate(dataset, allyMlid)?.hero.name ?? String(allyMlid),
+            threatScore: h.score
+          };
+        });
+        const protectsAlly = allyProtectionCandidates.sort((a, b) => b.threatScore - a.threatScore)[0] ?? null;
+
+        const enemySynergyCandidates = opposingMlids.map((enemyMlid) => {
+          const h = resolveHierarchicalSynergy(prior, getSynergyPair(dataset, aggregate.hero.mlid, enemyMlid), aggregate.hero.mlid, enemyMlid, true);
+          return {
+            enemyName: getHeroAggregate(dataset, enemyMlid)?.hero.name ?? String(enemyMlid),
+            synergyScore: h.score
+          };
+        });
+        const deniesEnemySynergy = enemySynergyCandidates.slice().sort((a, b) => b.synergyScore - a.synergyScore)[0] ?? null;
+
         const banThreat = capabilities.counter && opposingMlids.length > 0
-          ? average(
-              opposingMlids.map((allyMlid) => getCounterPair(dataset, aggregate.hero.mlid, allyMlid)?.score ?? NEUTRAL_SIGNAL)
-            )
+          ? average(resolvedCounters.map((entry) => entry.score))
           : metaPower;
-        const enemySynergyThreat = capabilities.counter && opposingMlids.length > 0
-          ? average(
-              opposingMlids.map((enemyMlid) => getSynergyPair(dataset, aggregate.hero.mlid, enemyMlid)?.score ?? NEUTRAL_SIGNAL)
-            )
+        const enemySynergyThreat = capabilities.counter && enemySynergyCandidates.length > 0
+          ? average(enemySynergyCandidates.map((entry) => entry.synergyScore))
           : NEUTRAL_SIGNAL;
         const enemyFutureCompFit = body.turnType === "ban" && capabilities.patterns
           ? compositionPatternFit(dataset, [...opposingMlids, aggregate.hero.mlid])
@@ -2203,6 +2417,13 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
           lateBanBonus
         );
 
+        const bestCounter = resolvedCounters
+          .slice()
+          .sort((a, b) => (b.score + (b.relation === "lane" ? 0.025 : 0)) - (a.score + (a.relation === "lane" ? 0.025 : 0)))[0] ?? null;
+        const bestSynergy = resolvedSynergies
+          .slice()
+          .sort((a, b) => b.score - a.score)[0] ?? null;
+
         return {
           aggregate,
           pickScore,
@@ -2231,10 +2452,47 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
           lateBanBonus,
           banScore,
           counterPickScore,
-          topCounter: counterSignals
-            .slice()
-            .sort((left, right) => (right?.score ?? 0) - (left?.score ?? 0))[0] ?? null
+          lanes,
+          fillsLane: firstMissingMatch,
+          damageFix,
+          fixesDamageType,
+          counteredArchetype: archCounter.counteredArchetype,
+          bestCounter: bestCounter
+            ? {
+                enemyName: bestCounter.enemyName,
+                score: bestCounter.score,
+                relation: bestCounter.relation,
+                proMatches: bestCounter.localMatches + bestCounter.proMatches,
+                communityVotes: bestCounter.communityVotes,
+                source: bestCounter.source
+              }
+            : null,
+          bestSynergy: bestSynergy
+            ? {
+                allyName: bestSynergy.allyName,
+                score: bestSynergy.score,
+                matches: bestSynergy.localMatches + bestSynergy.proMatches
+              }
+            : null,
+          protectsAlly,
+          deniesEnemySynergy
         };
+      });
+
+    const makePickReasons = (row: (typeof scoredRows)[number]) =>
+      buildTacticalReasons({
+        kind: "pick",
+        tier: row.aggregate.tier,
+        winRatePct: row.aggregate.winRate,
+        banRatePct: row.aggregate.banRate,
+        fillsLane: row.fillsLane,
+        flexLanes: row.lanes,
+        damageFix: row.damageFix,
+        fixesDamageType: row.fixesDamageType,
+        bestCounter: row.bestCounter,
+        bestSynergy: row.bestSynergy,
+        counteredArchetype: row.counteredArchetype,
+        isEarlyBlind: pickPhase === "meta"
       });
 
     const sortedPicks = scoredRows
@@ -2246,12 +2504,7 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
         row.pickScore * 100,
         pickPhase,
         row,
-        [
-          `${engineId} ${pickPhase} phase: meta ${(row.metaPower * 100).toFixed(0)}%, counter ${(row.counterImpact * 100).toFixed(0)}% (${(row.counterConfidence * 100).toFixed(0)}% confidence, same-lane ${(row.sameLaneCounterBoost * 100).toFixed(0)}%, enemy-core weighted), synergy ${(row.synergyValue * 100).toFixed(0)}% (${(row.synergyConfidence * 100).toFixed(0)}% confidence).`,
-          row.topCounter
-            ? `Observed vs ${getHeroAggregate(dataset, row.topCounter.enemyMlid)?.hero.name ?? row.topCounter.enemyMlid}: ${(row.topCounter.score * 100).toFixed(0)}% signal from ${row.topCounter.matches} map(s), with enemy-threat weighting from current ${engineId} composition, comp-fit ${(row.compositionFit * 100).toFixed(0)}%, trio-fit ${(row.trioFit * 100).toFixed(0)}%, side-fit ${(row.sideValue * 100).toFixed(0)}%, blind safety ${(row.blindSafety * 100).toFixed(0)}%, availability ${(row.availability * 100).toFixed(0)}%.`
-            : `Lane coverage gain ${(row.coverageGain * 100).toFixed(0)}% with flex ${(row.aggregate.flexValue * 100).toFixed(0)}%, comp-fit ${(row.compositionFit * 100).toFixed(0)}%, trio-fit ${(row.trioFit * 100).toFixed(0)}%, side-fit ${(row.sideValue * 100).toFixed(0)}%, blind safety ${(row.blindSafety * 100).toFixed(0)}%, availability ${(row.availability * 100).toFixed(0)}%.`
-        ]
+        makePickReasons(row)
       ));
 
     const sortedMeta = scoredRows
@@ -2263,10 +2516,7 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
         row.metaPower * 100,
         pickPhase,
         row,
-        [
-          `${engineId} meta score from pick ${(row.aggregate.pickRate).toFixed(1)}%, ban ${(row.aggregate.banRate).toFixed(1)}%, win ${(row.aggregate.winRate).toFixed(1)}%.`,
-          `Flex lane value ${(row.aggregate.flexValue * 100).toFixed(0)}% across ${Math.max(1, row.aggregate.rolePool.length)} mapped lane(s), with comp-fit ${(row.compositionFit * 100).toFixed(0)}%, trio-fit ${(row.trioFit * 100).toFixed(0)}%, side-fit ${(row.sideValue * 100).toFixed(0)}%, blind safety ${(row.blindSafety * 100).toFixed(0)}%, availability ${(row.availability * 100).toFixed(0)}%, and counter confidence ${(row.counterConfidence * 100).toFixed(0)}%.`
-        ]
+        makePickReasons(row)
       ));
 
     const sortedCounter = scoredRows
@@ -2278,12 +2528,7 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
         row.counterPickScore * 100,
         pickPhase,
         row,
-        [
-          `${engineId} counter signal ${(row.counterImpact * 100).toFixed(0)}% with ${(row.counterConfidence * 100).toFixed(0)}% sample confidence, same-lane ${(row.sameLaneCounterBoost * 100).toFixed(0)}%, enemy-threat weighted by current ${engineId} composition, protection-ban ${(row.protectionValue * 100).toFixed(0)}%, reactive bonus ${(row.lateReactiveBonus * 100).toFixed(0)}%, availability ${(row.availability * 100).toFixed(0)}%.`,
-          row.topCounter
-            ? `Same-patch record vs ${getHeroAggregate(dataset, row.topCounter.enemyMlid)?.hero.name ?? row.topCounter.enemyMlid}: ${row.topCounter.wins}/${row.topCounter.matches} win(s), early blind penalty ${(row.earlyBlindPenalty * 100).toFixed(0)}%.`
-            : `No direct enemy pair yet, leaning on tier ${(tierNumeric(row.aggregate.tier) * 100).toFixed(0)}%, synergy ${(row.synergyValue * 100).toFixed(0)}%, and blind safety ${(row.blindSafety * 100).toFixed(0)}%.`
-        ]
+        makePickReasons(row)
       ));
 
     const sortedBans = scoredRows
@@ -2295,10 +2540,13 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
         row.banScore * 100,
         pickPhase,
         row,
-        [
-          `${engineId} ban pressure from tier ${(tierNumeric(row.aggregate.tier) * 100).toFixed(0)}%, ban ${(row.aggregate.banRate).toFixed(1)}%, threat ${(row.counterImpact * 100).toFixed(0)}%, enemy-side fit ${(row.enemySideValue * 100).toFixed(0)}%, early-ban ${(row.earlyBanBonus * 100).toFixed(0)}%, late-ban ${(row.lateBanBonus * 100).toFixed(0)}%.`,
-          `Enemy-fit synergy ${(row.synergyValue * 100).toFixed(0)}%, future comp-fit ${(row.enemyFutureCompFit * 100).toFixed(0)}%, future trio-fit ${(row.enemyFutureTrioFit * 100).toFixed(0)}%, and protected-ban ${(row.protectionValue * 100).toFixed(0)}%.`
-        ]
+        buildTacticalReasons({
+          kind: "ban",
+          tier: row.aggregate.tier,
+          banRatePct: row.aggregate.banRate,
+          protectsAlly: row.protectsAlly,
+          deniesEnemySynergy: row.deniesEnemySynergy
+        })
       ));
 
     const laneAwareMeta = prioritizeRoleBalance(
@@ -2337,50 +2585,65 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
     }
     const recommendedBans = selectLaneDiverse(dataset, sortedBans, BAN_REC_COUNT, 2);
 
-    const allyTierPower = body.allyMlids.reduce((sum, mlid) => sum + tierNumeric(getHeroAggregate(dataset, mlid)?.tier), 0);
-    const enemyTierPower = body.enemyMlids.reduce((sum, mlid) => sum + tierNumeric(getHeroAggregate(dataset, mlid)?.tier), 0);
-    const allyCounterEdge = capabilities.matchup && body.allyMlids.length > 0 && body.enemyMlids.length > 0
-      ? average(body.allyMlids.flatMap((allyMlid) => body.enemyMlids.map((enemyMlid) => getCounterPair(dataset, allyMlid, enemyMlid)?.score ?? NEUTRAL_SIGNAL)))
-      : NEUTRAL_SIGNAL;
-    const enemyCounterEdge = capabilities.matchup && body.allyMlids.length > 0 && body.enemyMlids.length > 0
-      ? average(body.enemyMlids.flatMap((enemyMlid) => body.allyMlids.map((allyMlid) => getCounterPair(dataset, enemyMlid, allyMlid)?.score ?? NEUTRAL_SIGNAL)))
-      : NEUTRAL_SIGNAL;
-    const allyScore = allyTierPower * 14 + allyCounterEdge * 35;
-    const enemyScore = enemyTierPower * 14 + enemyCounterEdge * 35;
-    const diff = allyScore - enemyScore;
-    const allyWinProb = 100 / (1 + Math.exp(-(diff / MATCHUP_LOGISTIC_DIVISOR)));
-    const limitedDraftProbability = {
-      allyWinProb: 50,
-      enemyWinProb: 50,
-      confidence: Number(clamp01((body.allyMlids.length + body.enemyMlids.length) / 20).toFixed(4))
-    };
+    const baseWinEval = body.allyMlids.length > 0 && body.enemyMlids.length > 0
+      ? evaluateTournamentTeamWinProb(dataset, prior, heroCatalog, body.allyMlids, body.enemyMlids, capabilities.matchup)
+      : null;
+
+    const metaRowByMlid = new Map(scoredRows.map((r) => [r.aggregate.hero.mlid, r]));
+    const previewCache = new Map<number, PreviewDelta | null>();
+    function attachPreview(rec: RecommendationRow): RecommendationRow {
+      const cached = previewCache.get(rec.mlid);
+      if (cached !== undefined) return { ...rec, preview: cached };
+      const rowMeta = metaRowByMlid.get(rec.mlid);
+      if (!baseWinEval) {
+        const p: PreviewDelta = {
+          winProbDelta: 0,
+          projectedWinProb: 50,
+          fillsLane: rowMeta?.fillsLane ?? null,
+          damageFix: rowMeta?.damageFix ?? false
+        };
+        previewCache.set(rec.mlid, p);
+        return { ...rec, preview: p };
+      }
+      const nextAlly = body.turnSide === "ally" ? [...body.allyMlids, rec.mlid] : body.allyMlids;
+      const nextEnemy = body.turnSide === "enemy" ? [...body.enemyMlids, rec.mlid] : body.enemyMlids;
+      const sim = evaluateTournamentTeamWinProb(dataset, prior, heroCatalog, nextAlly, nextEnemy, capabilities.matchup);
+      const baseProb = body.turnSide === "ally" ? baseWinEval.allyWinProb : baseWinEval.enemyWinProb;
+      const projProb = body.turnSide === "ally" ? sim.allyWinProb : sim.enemyWinProb;
+      const p: PreviewDelta = {
+        winProbDelta: Number((projProb - baseProb).toFixed(1)),
+        projectedWinProb: projProb,
+        fillsLane: rowMeta?.fillsLane ?? null,
+        damageFix: rowMeta?.damageFix ?? false
+      };
+      previewCache.set(rec.mlid, p);
+      return { ...rec, preview: p };
+    }
 
     return {
-      recommendedPicks,
+      recommendedPicks: recommendedPicks.map(attachPreview),
       recommendedBans,
-      recommendedMetaPicks,
-      recommendedCounterPicks,
+      recommendedMetaPicks: recommendedMetaPicks.map(attachPreview),
+      recommendedCounterPicks: recommendedCounterPicks.map(attachPreview),
       notes: [
         ...(degradedReason ? [degradedReason] : []),
-        `Engine: ${engineId} from upstream wiki (${dataset.totalMaps} maps).`,
-        `Turn context: ${body.turnSide} ${body.turnType} — ${pickPhase.toUpperCase()} phase.`,
-        body.draftSide ? `Side context: ally ${body.draftSide.toUpperCase()} / enemy ${oppositeDraftSide(body.draftSide)?.toUpperCase()}.` : `Side context: not locked.`,
-        `Tier formula uses ${engineId} pick rate, ban rate, win rate, and flex lane value only.`,
+        ...(actingDmgBalance.warning ? [actingDmgBalance.warning] : []),
+        ...(actingArchetype && actingArchetype.primary !== "balanced"
+          ? [`Team identity: ${actingArchetype.primary} (${Math.round(actingArchetype.confidence * 100)}%).`]
+          : []),
+        `Engine: ${engineId} (${dataset.totalMaps} league maps + ${prior.totalProMaps} pro consensus maps).`,
         capabilities.counter
-          ? `Counter signal uses observed head-to-head, same-lane overlap, and protected bans from ${engineId} drafts.`
+          ? `Turn: ${body.turnSide} ${body.turnType} — ${pickPhase.toUpperCase()} phase.`
           : `Counter and matchup signals will unlock automatically after at least ${MIN_MAPS_FOR_ADVANCED_SIGNALS} tournament maps are available.`
       ],
-      archetype: null,
-      draftProbability:
-        body.allyMlids.length > 0 && body.enemyMlids.length > 0
-          ? (capabilities.matchup
-              ? {
-                  allyWinProb: Number(allyWinProb.toFixed(1)),
-                  enemyWinProb: Number((100 - allyWinProb).toFixed(1)),
-                  confidence: Number(clamp01((body.allyMlids.length + body.enemyMlids.length) / 10).toFixed(4))
-                }
-              : limitedDraftProbability)
-          : null,
+      archetype: actingArchetype,
+      draftProbability: baseWinEval
+        ? {
+            allyWinProb: baseWinEval.allyWinProb,
+            enemyWinProb: baseWinEval.enemyWinProb,
+            confidence: baseWinEval.confidence
+          }
+        : null,
       dataset: {
         engine: engineId,
         totalMaps: dataset.totalMaps,
@@ -2394,88 +2657,101 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
   }
 
   async function matchupDraft(body: Pick<DraftAnalyzeBody, "allyMlids" | "enemyMlids">): Promise<MatchupResponse> {
-    const dataset = await getDataset();
+    const [dataset, prior, heroCatalog] = await Promise.all([getDataset(), loadConsensusPrior(), getHeroCatalogLite()]);
     const capabilities = buildEngineCapabilities(dataset.totalMaps);
     const readiness = buildEngineReadiness(dataset.totalMaps);
     const degradedReason = buildDegradedReason(dataset.totalMaps);
-    const allyCoverage = teamCoverage(dataset, body.allyMlids);
-    const enemyCoverage = teamCoverage(dataset, body.enemyMlids);
+
+    const evalRes = evaluateTournamentTeamWinProb(
+      dataset,
+      prior,
+      heroCatalog,
+      body.allyMlids,
+      body.enemyMlids,
+      capabilities.matchup
+    );
 
     const allyTierPower = body.allyMlids.reduce((sum, mlid) => sum + tierNumeric(getHeroAggregate(dataset, mlid)?.tier), 0);
     const enemyTierPower = body.enemyMlids.reduce((sum, mlid) => sum + tierNumeric(getHeroAggregate(dataset, mlid)?.tier), 0);
-    const allyCounterEdge = capabilities.matchup && body.allyMlids.length > 0 && body.enemyMlids.length > 0
-      ? average(body.allyMlids.flatMap((allyMlid) => body.enemyMlids.map((enemyMlid) => getCounterPair(dataset, allyMlid, enemyMlid)?.score ?? NEUTRAL_SIGNAL)))
-      : NEUTRAL_SIGNAL;
-    const enemyCounterEdge = capabilities.matchup && body.allyMlids.length > 0 && body.enemyMlids.length > 0
-      ? average(body.enemyMlids.flatMap((enemyMlid) => body.allyMlids.map((allyMlid) => getCounterPair(dataset, enemyMlid, allyMlid)?.score ?? NEUTRAL_SIGNAL)))
-      : NEUTRAL_SIGNAL;
-    const allySynergy = capabilities.matchup && body.allyMlids.length > 1
-      ? average(
-          body.allyMlids.flatMap((hero, index) =>
-            body.allyMlids.slice(index + 1).map((other) => getSynergyPair(dataset, hero, other)?.score ?? NEUTRAL_SIGNAL)
-          )
-        )
-      : NEUTRAL_SIGNAL;
-    const enemySynergy = capabilities.matchup && body.enemyMlids.length > 1
-      ? average(
-          body.enemyMlids.flatMap((hero, index) =>
-            body.enemyMlids.slice(index + 1).map((other) => getSynergyPair(dataset, hero, other)?.score ?? NEUTRAL_SIGNAL)
-          )
-        )
-      : NEUTRAL_SIGNAL;
-
-    const allyScore = allyTierPower * 14 + allyCounterEdge * 32 + allySynergy * 20 + allyCoverage.covered.length * 2;
-    const enemyScore = enemyTierPower * 14 + enemyCounterEdge * 32 + enemySynergy * 20 + enemyCoverage.covered.length * 2;
-    const diff = allyScore - enemyScore;
-    const allyWinProb = 100 / (1 + Math.exp(-(diff / MATCHUP_LOGISTIC_DIVISOR)));
+    const diff = evalRes.allyScore - evalRes.enemyScore;
 
     const verdict = !capabilities.matchup
       ? "Limited tournament sample"
-      : Math.abs(diff) < 2
-      ? "Balanced draft"
-      : diff > 0
-        ? "Ally draft advantage"
-        : "Enemy draft advantage";
+      : Math.abs(diff) < 1.8
+        ? "Balanced draft"
+        : diff > 0
+          ? "Ally draft advantage"
+          : "Enemy draft advantage";
+
+    const buildTopHierarchicalPairs = (src: number[], target: number[]) =>
+      src
+        .flatMap((counterMlid) =>
+          target.map((enemyMlid) => {
+            const h = resolveHierarchicalCounter(prior, getCounterPair(dataset, counterMlid, enemyMlid), counterMlid, enemyMlid, true);
+            return h.score >= 0.52
+              ? { counterMlid, enemyMlid, score: Number(h.score.toFixed(4)) }
+              : null;
+          })
+        )
+        .filter((row): row is NonNullable<typeof row> => Boolean(row))
+        .sort((left, right) => right.score - left.score)
+        .slice(0, 4);
+
+    const allyTopPairs = buildTopHierarchicalPairs(body.allyMlids, body.enemyMlids);
+    const enemyTopPairs = buildTopHierarchicalPairs(body.enemyMlids, body.allyMlids);
 
     const keyFactors: string[] = [];
     if (degradedReason) keyFactors.push(degradedReason);
-    if (capabilities.matchup && allyCounterEdge > enemyCounterEdge + 0.05) keyFactors.push(`Ally has stronger observed ${engineId} counter edges.`);
-    if (capabilities.matchup && enemyCounterEdge > allyCounterEdge + 0.05) keyFactors.push(`Enemy has stronger observed ${engineId} counter edges.`);
-    if (allyTierPower > enemyTierPower + 0.4) keyFactors.push(`Ally has higher ${engineId} tier-weighted core.`);
-    if (enemyTierPower > allyTierPower + 0.4) keyFactors.push(`Enemy has higher ${engineId} tier-weighted core.`);
-    if (capabilities.matchup && allySynergy > enemySynergy + 0.05) keyFactors.push(`Ally pair synergy is stronger in the ${engineId} sample.`);
-    if (capabilities.matchup && enemySynergy > allySynergy + 0.05) keyFactors.push(`Enemy pair synergy is stronger in the ${engineId} sample.`);
-    if (keyFactors.length === 0) keyFactors.push(`Both drafts are close on ${engineId} sample data.`);
+    if (evalRes.allyDmg.warning) keyFactors.push(`Ally warning: ${evalRes.allyDmg.warning}`);
+    if (evalRes.enemyDmg.warning) keyFactors.push(`Enemy note: ${evalRes.enemyDmg.warning}`);
+    if (allyTopPairs[0]) {
+      const cName = getHeroAggregate(dataset, allyTopPairs[0].counterMlid)?.hero.name ?? heroCatalog.get(allyTopPairs[0].counterMlid)?.name ?? allyTopPairs[0].counterMlid;
+      const eName = getHeroAggregate(dataset, allyTopPairs[0].enemyMlid)?.hero.name ?? heroCatalog.get(allyTopPairs[0].enemyMlid)?.name ?? allyTopPairs[0].enemyMlid;
+      keyFactors.push(`${cName} holds a ${Math.round(allyTopPairs[0].score * 100)}% counter edge vs ${eName}.`);
+    }
+    if (capabilities.matchup && evalRes.allyCounterEdge > evalRes.enemyCounterEdge + 0.04) {
+      keyFactors.push(`Ally holds stronger ${engineId} + pro consensus counter edges.`);
+    }
+    if (capabilities.matchup && evalRes.enemyCounterEdge > evalRes.allyCounterEdge + 0.04) {
+      keyFactors.push(`Enemy holds stronger ${engineId} + pro consensus counter edges.`);
+    }
+    if (capabilities.matchup && evalRes.allySynergy > evalRes.enemySynergy + 0.04) {
+      keyFactors.push(`Ally pair synergy is stronger across draft cores.`);
+    }
+    if (capabilities.matchup && evalRes.enemySynergy > evalRes.allySynergy + 0.04) {
+      keyFactors.push(`Enemy pair synergy is stronger across draft cores.`);
+    }
+    if (keyFactors.length === 0) keyFactors.push(`Both drafts are closely matched on ${engineId} and pro consensus.`);
 
     return {
       verdict,
-      allyScore: Number(allyScore.toFixed(2)),
-      enemyScore: Number(enemyScore.toFixed(2)),
-      allyWinProb: Number((capabilities.matchup ? allyWinProb : 50).toFixed(1)),
-      enemyWinProb: Number((capabilities.matchup ? (100 - allyWinProb) : 50).toFixed(1)),
-      confidence: Number((capabilities.matchup ? clamp01((body.allyMlids.length + body.enemyMlids.length) / 10) : clamp01((body.allyMlids.length + body.enemyMlids.length) / 20)).toFixed(4)),
+      allyScore: evalRes.allyScore,
+      enemyScore: evalRes.enemyScore,
+      allyWinProb: capabilities.matchup ? evalRes.allyWinProb : 50,
+      enemyWinProb: capabilities.matchup ? evalRes.enemyWinProb : 50,
+      confidence: Number((capabilities.matchup ? evalRes.confidence : clamp01((body.allyMlids.length + body.enemyMlids.length) / 20)).toFixed(4)),
       components: {
         allyTierPower: Number(allyTierPower.toFixed(4)),
         enemyTierPower: Number(enemyTierPower.toFixed(4)),
-        allyCounterEdge: Number(allyCounterEdge.toFixed(4)),
-        enemyCounterEdge: Number(enemyCounterEdge.toFixed(4)),
-        allySynergy: Number(allySynergy.toFixed(4)),
-        enemySynergy: Number(enemySynergy.toFixed(4))
+        allyCounterEdge: Number(evalRes.allyCounterEdge.toFixed(4)),
+        enemyCounterEdge: Number(evalRes.enemyCounterEdge.toFixed(4)),
+        allySynergy: Number(evalRes.allySynergy.toFixed(4)),
+        enemySynergy: Number(evalRes.enemySynergy.toFixed(4))
       },
       details: {
         ally: {
-          coveredLanes: allyCoverage.covered,
-          missingLanes: allyCoverage.missing,
-          topCounterPairs: topCounterPairs(dataset, body.allyMlids, body.enemyMlids),
+          coveredLanes: evalRes.allyCoverage.covered,
+          missingLanes: evalRes.allyCoverage.missing,
+          topCounterPairs: allyTopPairs,
           tierCounts: buildTierCounts(dataset, body.allyMlids)
         },
         enemy: {
-          coveredLanes: enemyCoverage.covered,
-          missingLanes: enemyCoverage.missing,
-          topCounterPairs: topCounterPairs(dataset, body.enemyMlids, body.allyMlids),
+          coveredLanes: evalRes.enemyCoverage.covered,
+          missingLanes: evalRes.enemyCoverage.missing,
+          topCounterPairs: enemyTopPairs,
           tierCounts: buildTierCounts(dataset, body.enemyMlids)
         },
-        keyFactors
+        keyFactors: keyFactors.slice(0, 5)
       },
       dataset: {
         engine: engineId,
