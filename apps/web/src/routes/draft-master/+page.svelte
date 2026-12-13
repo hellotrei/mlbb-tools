@@ -1,7 +1,7 @@
 <script lang="ts">
   import { browser } from "$app/environment";
   import { page } from "$app/stores";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import {
     buildRolePoolMap,
     DRAFT_LANES,
@@ -38,7 +38,6 @@
 
   type DraftMode = "ranked" | "tournament" | "custom";
   type PickOrder = "first" | "second";
-  type MobileTab = "mastermind" | "pool" | "board";
   type MastermindFilter = "recommended" | "meta" | "counter";
 
   type DraftAction = {
@@ -151,10 +150,18 @@
     jungle: "/filters/jungle.webp"
   };
 
+  const SHORT_LANE: Record<string, string> = {
+    exp: "EXP",
+    jungle: "JGL",
+    mid: "MID",
+    gold: "GLD",
+    roam: "ROM"
+  };
+
   const MODE_META: Array<{ id: DraftMode; label: string; desc: string }> = [
-    { id: "ranked", label: "Ranked", desc: "Mythic Glory · 10 Bans" },
-    { id: "tournament", label: "Tournament", desc: "Pro 5v5 · 2-Phase Ban" },
-    { id: "custom", label: "Custom", desc: "5v5 Pro Sequence" }
+    { id: "ranked", label: "Ranked", desc: "10 Bans" },
+    { id: "tournament", label: "Tournament", desc: "Pro 5v5" },
+    { id: "custom", label: "Custom", desc: "5-Ban Pro" }
   ];
 
   const ANALYZE_CACHE_TTL_MS = 45_000;
@@ -235,14 +242,17 @@
   let enemyBans: number[] = [];
   let draftHistory: DraftHistoryEntry[] = [];
 
-  let mobileTab: MobileTab = "mastermind";
   let mastermindFilter: MastermindFilter = "recommended";
-  let expandedRecMlid: number | null = null;
+  let showRoleStrip = false;
   let poolSearchQuery = "";
   let poolRoleFilter = "";
   let poolLaneFilter = "";
-  let showBackToTop = false;
-  let poolSearchEl: HTMLInputElement | null = null;
+
+  // Floating overlay states (keep drafting phase focused in 1 viewport)
+  let floatingSearchOpen = false;
+  let floatingDrawerOpen = false;
+  let inspectedRec: RecommendationRow | null = null;
+  let searchInputEl: HTMLInputElement | null = null;
 
   let pinnedHeroMlid: number | null = null;
   let appliedHeroParam = "";
@@ -270,12 +280,7 @@
 
   onMount(() => {
     didMount = true;
-    const onScroll = () => {
-      showBackToTop = window.scrollY > 420;
-    };
-    window.addEventListener("scroll", onScroll, { passive: true });
     return () => {
-      window.removeEventListener("scroll", onScroll);
       analyzeAbortController?.abort();
       matchupAbortController?.abort();
     };
@@ -334,9 +339,7 @@
   $: enemyClientFeas = evaluateDraftFeasibility(enemyPicks, rolePoolMap);
   $: activeAllyFeas = feasibility?.ally ?? allyClientFeas;
   $: activeEnemyFeas = feasibility?.enemy ?? enemyClientFeas;
-
-  $: activeSideFeas =
-    currentAction?.side === "enemy" ? activeEnemyFeas : activeAllyFeas;
+  $: activeSideFeas = currentAction?.side === "enemy" ? activeEnemyFeas : activeAllyFeas;
 
   $: if (browser && didMount && allyPickOrder !== null) {
     const nextKey = `${$engine}:${mode}:${allyPickOrder}:${turnIndex}:${actionProgress}:${allyPicks.join(",")}:${enemyPicks.join(",")}:${allyBans.join(",")}:${enemyBans.join(",")}`;
@@ -358,6 +361,9 @@
   }
 
   $: if (isPostDraft && !laneAdjustHydrated) {
+    floatingSearchOpen = false;
+    floatingDrawerOpen = false;
+    inspectedRec = null;
     hydrateLaneSlots();
   }
 
@@ -406,7 +412,6 @@
   });
 
   $: hasPoolFilter = Boolean(poolRoleFilter || poolLaneFilter || poolSearchQuery.trim());
-
   $: pinnedHero = pinnedHeroMlid !== null ? heroMap.get(pinnedHeroMlid) ?? null : null;
   $: pinnedHeroAvailable = pinnedHero ? !takenSet.has(pinnedHero.mlid) : false;
 
@@ -424,7 +429,7 @@
     const roles = [roleLabel(h.rolePrimary), h.roleSecondary ? roleLabel(h.roleSecondary) : ""]
       .filter(Boolean)
       .join("/");
-    const lanes = h.lanes.map((l) => l.toUpperCase()).join(" · ");
+    const lanes = h.lanes.map((l) => SHORT_LANE[l] ?? l.toUpperCase()).join("·");
     return lanes ? `${roles} · ${lanes}` : roles;
   }
 
@@ -451,8 +456,8 @@
   }
 
   function actionStateFor(mlid: number): HeroActionState {
-    if (bannedSet.has(mlid)) return { disabled: true, reason: "Banned", tag: "BANNED" };
-    if (pickedSet.has(mlid)) return { disabled: true, reason: "Already picked", tag: "PICKED" };
+    if (bannedSet.has(mlid)) return { disabled: true, reason: "Banned", tag: "BAN" };
+    if (pickedSet.has(mlid)) return { disabled: true, reason: "Already picked", tag: "PICK" };
     if (!currentAction) return { disabled: true, reason: "Draft complete", tag: null };
 
     if (currentAction.type === "pick") {
@@ -461,7 +466,7 @@
       if (hero && hero.lanes.length > 0 && sidePicks.length < 5) {
         const nextFeas = evaluateDraftFeasibility([...sidePicks, mlid], rolePoolMap);
         if (!nextFeas.isFeasible && nextFeas.unassignedHeroes.includes(mlid)) {
-          return { disabled: true, reason: "No open lane slot", tag: "LANE FULL" };
+          return { disabled: true, reason: "No open lane slot", tag: "FULL" };
         }
       }
     }
@@ -479,15 +484,23 @@
       .filter((l): l is DraftLane => Boolean(l) && missing.has(l));
   }
 
-  function shortMetricSummary(row: RecommendationRow): string {
-    if (row.reasons && row.reasons.length > 0) return row.reasons[0];
-    const covered = heroCoveredMissingLanes(row.mlid);
-    if (covered.length > 0) {
-      return `Covers open ${covered.map((l) => l.toUpperCase()).join(" / ")} slot.`;
+  function recSignals(row: RecommendationRow, isBan: boolean) {
+    const b = row.breakdown;
+    if (!b) return [];
+    if (isBan) {
+      return [
+        { label: "Deny", val: breakdownPct(b.denialValue ?? b.denyValue) },
+        { label: "Prot", val: breakdownPct(b.protectionValue) },
+        { label: "Tier", val: breakdownPct(b.tierPower) },
+        { label: "Ctr", val: breakdownPct(b.counterImpact) }
+      ];
     }
-    return currentAction?.type === "ban"
-      ? "High-impact denial target against current board."
-      : "Strong meta and board synergy fit.";
+    return [
+      { label: "Tier", val: breakdownPct(b.tierPower) },
+      { label: "Ctr", val: breakdownPct(b.counterImpact) },
+      { label: "Syn", val: breakdownPct(b.synergyValue) },
+      { label: "Fit", val: breakdownPct(b.laneCoverage ?? b.feasibilityGain) }
+    ];
   }
 
   function hydrateLaneSlots() {
@@ -594,7 +607,7 @@
       setDraftCache(feasCacheKey, feasibility, ANALYZE_CACHE_TTL_MS);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
-      analyzeError = "Failed to load draft intelligence for current turn.";
+      analyzeError = "Failed to load draft intelligence.";
     } finally {
       if (analyzeAbortController === controller) {
         analyzeAbortController = null;
@@ -704,9 +717,9 @@
 
     if (poolSearchQuery) {
       poolSearchQuery = "";
-      poolSearchEl?.blur();
     }
-    expandedRecMlid = null;
+    floatingSearchOpen = false;
+    inspectedRec = null;
 
     if (actionProgress + 1 < currentAction.count) {
       actionProgress += 1;
@@ -731,7 +744,7 @@
     matchupError = "";
     laneAdjustHydrated = false;
     swapSource = null;
-    expandedRecMlid = null;
+    inspectedRec = null;
     lastAutoAnalyzeKey = "";
   }
 
@@ -754,8 +767,9 @@
     winningConditionUnlocked = false;
     laneAdjustHydrated = false;
     swapSource = null;
-    expandedRecMlid = null;
-    mobileTab = "mastermind";
+    inspectedRec = null;
+    floatingSearchOpen = false;
+    floatingDrawerOpen = false;
     mastermindFilter = "recommended";
     poolSearchQuery = "";
     poolRoleFilter = "";
@@ -767,7 +781,6 @@
     allyPickOrder = order;
     turnIndex = 0;
     actionProgress = 0;
-    mobileTab = "mastermind";
     lastAutoAnalyzeKey = "";
   }
 
@@ -784,6 +797,25 @@
     poolLaneFilter = "";
   }
 
+  async function toggleFloatingSearch() {
+    floatingSearchOpen = !floatingSearchOpen;
+    if (floatingSearchOpen) {
+      await tick();
+      searchInputEl?.focus();
+    }
+  }
+
+  function handleGlobalKeydown(event: KeyboardEvent) {
+    if (event.key !== "Escape") return;
+    if (inspectedRec) {
+      inspectedRec = null;
+    } else if (floatingDrawerOpen) {
+      floatingDrawerOpen = false;
+    } else if (floatingSearchOpen) {
+      floatingSearchOpen = false;
+    }
+  }
+
   function clearPinnedHero() {
     pinnedHeroMlid = null;
     if (browser) {
@@ -795,11 +827,9 @@
       }
     }
   }
-
-  function scrollToTop() {
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  }
 </script>
+
+<svelte:window on:keydown={handleGlobalKeydown} />
 
 <svelte:head>
   <title>Draft Arena Room — AI 5v5 Draft Mastermind</title>
@@ -807,19 +837,19 @@
 
 <section class="dm-root">
   {#if allyPickOrder === null}
-    <!-- ── Phase 0: Draft Setup Console ── -->
+    <!-- ── Phase 0: Compact Single-Screen Draft Setup ── -->
     <div class="setup-card">
       <div class="setup-head">
         <h1 class="setup-title">Draft Arena Mastermind</h1>
         <p class="setup-sub">
-          Simulate 5v5 MLBB pick-ban phases powered by live tier, counter, lane feasibility, and matchup engines.
+          Focused 5v5 draft cockpit powered by live tier, counter, lane feasibility, and matchup engines.
         </p>
       </div>
 
       {#if pinnedHero}
         <div class="pinned-banner">
           <div class="pinned-left">
-            <HeroAvatar name={pinnedHero.name} imageKey={pinnedHero.imageKey} size={32} />
+            <HeroAvatar name={pinnedHero.name} imageKey={pinnedHero.imageKey} size={30} />
             <div>
               <span class="pinned-kicker">Focus Hero Ready</span>
               <strong>{pinnedHero.name}</strong>
@@ -876,37 +906,193 @@
         </div>
       </div>
     </div>
-  {:else}
-    <!-- ── Phase 1 & 2: Active Drafting / Post-Draft Tactical Console ── -->
-    <div class="mobile-hud">
-      <div class="hud-top-row">
+  {:else if isPostDraft}
+    <!-- ── Phase 2: Post-Draft Lane Swap Tuner & Winning Condition ── -->
+    <div class="postdraft-stage">
+      <div class="tuner-head">
+        <div>
+          <h2>Lane Assignment &amp; Winning Condition</h2>
+          <p>Tap two hero slots on either side to swap lanes before analyzing matchup edge.</p>
+        </div>
+        <div class="tuner-btns">
+          <button type="button" class="hud-btn" on:click={undoLastAction}>Undo Last Pick</button>
+          <button type="button" class="hud-btn hud-btn--danger" on:click={resetDraft}>New Draft</button>
+        </div>
+      </div>
+
+      <div class="tuner-grid">
+        {#each [
+          { side: "ally" as const, title: "Ally (Blue) Lanes", slots: allyLaneMlids, feas: activeAllyFeas },
+          { side: "enemy" as const, title: "Enemy (Red) Lanes", slots: enemyLaneMlids, feas: activeEnemyFeas }
+        ] as team}
+          <section class="tuner-team" class:tuner-team--enemy={team.side === "enemy"}>
+            <div class="tuner-team-head">
+              <h3>{team.title}</h3>
+              {#if team.feas.missingRoles.length > 0}
+                <span class="need-tag">Missing: {team.feas.missingRoles.map((l) => SHORT_LANE[l] ?? l.toUpperCase()).join(", ")}</span>
+              {:else}
+                <span class="ok-tag">5/5 Lanes Covered</span>
+              {/if}
+            </div>
+
+            <div class="lane-slot-list">
+              {#each DRAFT_LANES as lane, idx}
+                {@const mlid = team.slots[idx]}
+                {@const isSelected = swapSource?.side === team.side && swapSource?.index === idx}
+                <button
+                  type="button"
+                  class="lane-slot-btn"
+                  class:selected={isSelected}
+                  disabled={winningConditionUnlocked}
+                  on:click={() => handleLaneSwapPress(team.side, idx)}
+                >
+                  <span class="lane-tag">
+                    <img src={LANE_ICON_PATHS[lane]} alt="" />
+                    <span>{lane.toUpperCase()}</span>
+                  </span>
+                  {#if mlid}
+                    <span class="slot-hero">
+                      <HeroAvatar name={heroName(mlid)} imageKey={heroImage(mlid)} size={32} />
+                      <strong>{heroName(mlid)}</strong>
+                    </span>
+                  {:else}
+                    <span class="slot-empty">Empty</span>
+                  {/if}
+                  <span class="swap-cue">{winningConditionUnlocked ? "LOCKED" : isSelected ? "TAP TARGET" : "SWAP"}</span>
+                </button>
+              {/each}
+            </div>
+          </section>
+        {/each}
+      </div>
+
+      {#if !winningConditionUnlocked}
+        <button
+          type="button"
+          class="analyze-cta"
+          disabled={matchupLoading}
+          on:click={() => void analyzeMatchup({ reveal: true })}
+        >
+          {matchupLoading ? "Analyzing Winning Condition…" : "Analyze Winning Condition →"}
+        </button>
+      {/if}
+
+      {#if matchupError}
+        <p class="error-banner" role="alert">{matchupError}</p>
+      {/if}
+
+      {#if matchupLoading}
+        <Skeleton height="220px" />
+      {:else if winningConditionUnlocked && matchup}
+        <section class="verdict-card">
+          <div class="verdict-head">
+            <div>
+              <span class="verdict-kicker">Matchup Intelligence</span>
+              <h2>{matchup.verdict}</h2>
+            </div>
+            <div class="verdict-probs">
+              <span class="wp-ally">Ally {matchup.allyWinProb.toFixed(1)}%</span>
+              <span class="wp-enemy">Enemy {matchup.enemyWinProb.toFixed(1)}%</span>
+            </div>
+          </div>
+
+          <div class="winprob-track winprob-track--lg" aria-hidden="true">
+            <div class="winprob-fill" style={`width:${Math.max(5, Math.min(95, matchup.allyWinProb))}%`}></div>
+          </div>
+
+          <div class="comp-metrics">
+            <div class="comp-box">
+              <span>Draft Score</span>
+              <strong>{matchup.allyScore.toFixed(1)} vs {matchup.enemyScore.toFixed(1)}</strong>
+            </div>
+            <div class="comp-box">
+              <span>Tier Power</span>
+              <strong>{matchup.components.allyTierPower.toFixed(2)} vs {matchup.components.enemyTierPower.toFixed(2)}</strong>
+            </div>
+            <div class="comp-box">
+              <span>Counter Edge</span>
+              <strong>{(matchup.components.allyCounterEdge * 100).toFixed(0)}% vs {(matchup.components.enemyCounterEdge * 100).toFixed(0)}%</strong>
+            </div>
+          </div>
+
+          {#if matchup.details}
+            <div class="verdict-teams">
+              {#each [
+                { label: "Ally Counter Edges", detail: matchup.details.ally },
+                { label: "Enemy Counter Edges", detail: matchup.details.enemy }
+              ] as side}
+                <div class="verdict-team-box">
+                  <h3>{side.label}</h3>
+                  <p class="verdict-lanes">
+                    Covered: {side.detail.coveredLanes.map((l) => l.toUpperCase()).join(", ") || "—"}
+                    {#if side.detail.missingLanes.length > 0}
+                      · Missing: {side.detail.missingLanes.map((l) => l.toUpperCase()).join(", ")}
+                    {/if}
+                  </p>
+                  {#if side.detail.topCounterPairs.length > 0}
+                    <div class="pair-list">
+                      {#each side.detail.topCounterPairs.slice(0, 4) as pair}
+                        <div class="pair-row">
+                          <span class="pair-heroes">
+                            <HeroAvatar name={heroName(pair.counterMlid)} imageKey={heroImage(pair.counterMlid)} size={22} />
+                            <span>{heroName(pair.counterMlid)}</span>
+                            <span class="pair-vs">→</span>
+                            <HeroAvatar name={heroName(pair.enemyMlid)} imageKey={heroImage(pair.enemyMlid)} size={22} />
+                            <span>{heroName(pair.enemyMlid)}</span>
+                          </span>
+                          <span class="pair-score">{scorePct(pair.score)}%</span>
+                        </div>
+                      {/each}
+                    </div>
+                  {:else}
+                    <p class="verdict-lanes">No strong individual counter pairs detected.</p>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+
+            {#if matchup.details.keyFactors.length > 0}
+              <div class="key-factors">
+                <h3>Key Strategic Factors</h3>
+                <ul>
+                  {#each matchup.details.keyFactors as factor}
+                    <li>{factor}</li>
+                  {/each}
+                </ul>
+              </div>
+            {/if}
+          {/if}
+        </section>
+      {/if}
+    </div>
+  {:else if currentAction}
+    <!-- ── Phase 1: Single-Viewport Focused Drafting Cockpit ── -->
+    <div class="dm-cockpit">
+      <!-- Top Slim Status + Live Win Prob -->
+      <div class="cockpit-top">
         <div
           class="turn-pill"
-          class:turn-ally={currentAction?.side === "ally"}
-          class:turn-enemy={currentAction?.side === "enemy"}
-          class:turn-done={isPostDraft}
+          class:turn-ally={currentAction.side === "ally"}
+          class:turn-enemy={currentAction.side === "enemy"}
         >
-          {#if currentAction}
-            <span>
-              {currentAction.side === "ally" ? "ALLY" : "ENEMY"} {currentAction.type.toUpperCase()} · {actionProgress + 1}/{currentAction.count}
-            </span>
-          {:else}
-            <span>DRAFT COMPLETE</span>
-          {/if}
+          <span>
+            {currentAction.side === "ally" ? "ALLY" : "ENEMY"} {currentAction.type.toUpperCase()} · {actionProgress + 1}/{currentAction.count}
+          </span>
         </div>
 
-        <div class="hud-actions">
-          <button
-            type="button"
-            class="hud-btn"
-            disabled={draftHistory.length === 0}
-            on:click={undoLastAction}
-          >
-            Undo
-          </button>
-          <button type="button" class="hud-btn hud-btn--danger" on:click={resetDraft}>
-            Reset
-          </button>
+        {#if payload?.draftProbability && (allyPicks.length > 0 || enemyPicks.length > 0)}
+          <div class="top-winprob" aria-label="Live draft win probability">
+            <span class="wp-ally">{payload.draftProbability.allyWinProb.toFixed(0)}%</span>
+            <div class="winprob-track winprob-track--inline" aria-hidden="true">
+              <div class="winprob-fill" style={`width:${Math.max(5, Math.min(95, payload.draftProbability.allyWinProb))}%`}></div>
+            </div>
+            <span class="wp-enemy">{payload.draftProbability.enemyWinProb.toFixed(0)}%</span>
+          </div>
+        {:else}
+          <span class="top-mode-note">{mode.toUpperCase()} · {allyPickOrder === "first" ? "BLUE" : "RED"}</span>
+        {/if}
+
+        <div class="desktop-top-actions">
           <label class="engine-select-wrap">
             <span class="sr-only">Engine</span>
             <select class="engine-select" value={$engine} on:change={handleEngineSelect}>
@@ -917,32 +1103,28 @@
               {/each}
             </select>
           </label>
+          <button type="button" class="hud-btn" disabled={draftHistory.length === 0} on:click={undoLastAction}>
+            Undo
+          </button>
+          <button type="button" class="hud-btn hud-btn--danger" on:click={resetDraft}>
+            Reset
+          </button>
         </div>
       </div>
 
-      {#if payload?.draftProbability && (allyPicks.length > 0 || enemyPicks.length > 0)}
-        <div class="winprob-strip" aria-label="Live draft win probability">
-          <div class="winprob-labels">
-            <span class="wp-ally">Ally {payload.draftProbability.allyWinProb.toFixed(0)}%</span>
-            <span class="wp-enemy">Enemy {payload.draftProbability.enemyWinProb.toFixed(0)}%</span>
-          </div>
-          <div class="winprob-track" aria-hidden="true">
-            <div class="winprob-fill" style={`width:${Math.max(5, Math.min(95, payload.draftProbability.allyWinProb))}%`}></div>
-          </div>
-        </div>
-      {/if}
-
-      {#if currentAction}
-        <!-- Compact 5v5 Broadcast Strip -->
-        <div class="broadcast-strip">
+      <!-- Mobile Compact 5v5 Broadcast Strip (< 1024px) -->
+      <div class="mobile-comp-bar">
+        <div class="comp-row">
           <div class="mini-team mini-team--ally">
             {#each allySlotMlids as mlid, i}
+              {@const lane = mlid ? activeAllyFeas.heroToLane[mlid] : null}
               <div
                 class="mini-slot"
                 class:active-target={currentAction.type === "pick" && currentAction.side === "ally" && allySlotMlids.indexOf(null) === i}
               >
                 {#if mlid}
                   <HeroAvatar name={heroName(mlid)} imageKey={heroImage(mlid)} size={28} />
+                  {#if lane}<span class="mini-lane">{SHORT_LANE[lane] ?? lane}</span>{/if}
                 {:else}
                   <span class="mini-empty">A{i + 1}</span>
                 {/if}
@@ -954,12 +1136,14 @@
 
           <div class="mini-team mini-team--enemy">
             {#each enemySlotMlids as mlid, i}
+              {@const lane = mlid ? activeEnemyFeas.heroToLane[mlid] : null}
               <div
                 class="mini-slot"
                 class:active-target={currentAction.type === "pick" && currentAction.side === "enemy" && enemySlotMlids.indexOf(null) === i}
               >
                 {#if mlid}
                   <HeroAvatar name={heroName(mlid)} imageKey={heroImage(mlid)} size={28} />
+                  {#if lane}<span class="mini-lane">{SHORT_LANE[lane] ?? lane}</span>{/if}
                 {:else}
                   <span class="mini-empty">E{i + 1}</span>
                 {/if}
@@ -968,320 +1152,83 @@
           </div>
         </div>
 
-        <div class="hud-meta-line">
-          <div class="hud-bans">
-            <span class="ban-tag">Bans: {allyBans.length + enemyBans.length}</span>
-            {#if activeSideFeas.missingRoles.length > 0}
-              <span class="need-tag">
-                {currentAction.side === "ally" ? "Ally" : "Enemy"} needs: {activeSideFeas.missingRoles.map((l) => l.toUpperCase()).join(" · ")}
-              </span>
-            {/if}
-          </div>
-        </div>
-
-        <!-- 3-Tab Mobile Switcher -->
-        <div class="mobile-tabs" role="tablist" aria-label="Draft views">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobileTab === "mastermind"}
-            class="mobile-tab"
-            class:active={mobileTab === "mastermind"}
-            on:click={() => (mobileTab = "mastermind")}
-          >
-            AI Mastermind
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobileTab === "pool"}
-            class="mobile-tab"
-            class:active={mobileTab === "pool"}
-            on:click={() => (mobileTab = "pool")}
-          >
-            Hero Pool
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobileTab === "board"}
-            class="mobile-tab"
-            class:active={mobileTab === "board"}
-            on:click={() => (mobileTab = "board")}
-          >
-            Board ({allyPicks.length + enemyPicks.length}/10)
-          </button>
-        </div>
-      {/if}
-    </div>
-
-    <!-- Desktop Top Console Header (>= 1024px) -->
-    <header class="desktop-hud">
-      <div class="desktop-hud-left">
-        <div
-          class="turn-pill"
-          class:turn-ally={currentAction?.side === "ally"}
-          class:turn-enemy={currentAction?.side === "enemy"}
-          class:turn-done={isPostDraft}
-        >
-          {#if currentAction}
-            <span>{currentAction.text} ({actionProgress + 1}/{currentAction.count})</span>
-          {:else}
-            <span>All 10 Picks Locked · Tactical Review</span>
-          {/if}
-        </div>
-        {#if payload?.draftProbability && (allyPicks.length > 0 || enemyPicks.length > 0)}
-          <div class="desktop-wp">
-            <span class="wp-ally">Ally {payload.draftProbability.allyWinProb.toFixed(0)}%</span>
-            <div class="winprob-track winprob-track--sm" aria-hidden="true">
-              <div class="winprob-fill" style={`width:${Math.max(5, Math.min(95, payload.draftProbability.allyWinProb))}%`}></div>
-            </div>
-            <span class="wp-enemy">Enemy {payload.draftProbability.enemyWinProb.toFixed(0)}%</span>
-          </div>
-        {/if}
-      </div>
-
-      <div class="desktop-hud-right">
-        <label class="engine-select-wrap">
-          <span class="sr-only">Engine</span>
-          <select class="engine-select" value={$engine} on:change={handleEngineSelect}>
-            {#each engineChoices as choice}
-              <option value={choice.id} disabled={!choice.selectable}>
-                {choice.label}
-              </option>
+        <div class="comp-ban-line">
+          <div class="ban-mini-group">
+            <span class="ban-count">B:{allyBans.length}</span>
+            {#each allyBans.slice(-4) as mlid}
+              <span class="ban-dot"><HeroAvatar name={heroName(mlid)} imageKey={heroImage(mlid)} size={16} /></span>
             {/each}
-          </select>
-        </label>
-        <button type="button" class="hud-btn" disabled={draftHistory.length === 0} on:click={undoLastAction}>
-          Undo
-        </button>
-        <button type="button" class="hud-btn hud-btn--danger" on:click={resetDraft}>
-          Reset Draft
-        </button>
-      </div>
-    </header>
-
-    {#if isPostDraft}
-      <!-- ── Phase 2: Post-Draft Lane Swap Tuner & Winning Condition ── -->
-      <div class="postdraft-stage">
-        <div class="tuner-head">
-          <div>
-            <h2>Lane Assignment &amp; Winning Condition</h2>
-            <p>Tap two hero slots on either side to swap lanes before analyzing final matchup edge.</p>
           </div>
-          <div class="tuner-btns">
-            <button type="button" class="hud-btn" on:click={undoLastAction}>Undo Last Pick</button>
-            <button type="button" class="hud-btn hud-btn--danger" on:click={resetDraft}>New Draft</button>
+
+          {#if activeSideFeas.missingRoles.length > 0}
+            <span class="need-pill">
+              Need: {activeSideFeas.missingRoles.map((l) => SHORT_LANE[l] ?? l.toUpperCase()).join("·")}
+            </span>
+          {:else}
+            <span class="ok-pill">5/5 Covered</span>
+          {/if}
+
+          <div class="ban-mini-group ban-mini-group--enemy">
+            {#each enemyBans.slice(-4) as mlid}
+              <span class="ban-dot"><HeroAvatar name={heroName(mlid)} imageKey={heroImage(mlid)} size={16} /></span>
+            {/each}
+            <span class="ban-count">B:{enemyBans.length}</span>
           </div>
         </div>
-
-        <div class="tuner-grid">
-          {#each [
-            { side: "ally" as const, title: "Ally (Blue) Lanes", slots: allyLaneMlids, feas: activeAllyFeas },
-            { side: "enemy" as const, title: "Enemy (Red) Lanes", slots: enemyLaneMlids, feas: activeEnemyFeas }
-          ] as team}
-            <section class="tuner-team" class:tuner-team--enemy={team.side === "enemy"}>
-              <div class="tuner-team-head">
-                <h3>{team.title}</h3>
-                {#if team.feas.missingRoles.length > 0}
-                  <span class="need-tag">Missing: {team.feas.missingRoles.map((l) => l.toUpperCase()).join(", ")}</span>
-                {:else}
-                  <span class="ok-tag">5/5 Lanes Covered</span>
-                {/if}
-              </div>
-
-              <div class="lane-slot-list">
-                {#each DRAFT_LANES as lane, idx}
-                  {@const mlid = team.slots[idx]}
-                  {@const isSelected = swapSource?.side === team.side && swapSource?.index === idx}
-                  <button
-                    type="button"
-                    class="lane-slot-btn"
-                    class:selected={isSelected}
-                    disabled={winningConditionUnlocked}
-                    on:click={() => handleLaneSwapPress(team.side, idx)}
-                  >
-                    <span class="lane-tag">
-                      <img src={LANE_ICON_PATHS[lane]} alt="" />
-                      <span>{lane.toUpperCase()}</span>
-                    </span>
-                    {#if mlid}
-                      <span class="slot-hero">
-                        <HeroAvatar name={heroName(mlid)} imageKey={heroImage(mlid)} size={32} />
-                        <strong>{heroName(mlid)}</strong>
-                      </span>
-                    {:else}
-                      <span class="slot-empty">Empty</span>
-                    {/if}
-                    <span class="swap-cue">{winningConditionUnlocked ? "LOCKED" : isSelected ? "TAP TARGET" : "SWAP"}</span>
-                  </button>
-                {/each}
-              </div>
-            </section>
-          {/each}
-        </div>
-
-        {#if !winningConditionUnlocked}
-          <button
-            type="button"
-            class="analyze-cta"
-            disabled={matchupLoading}
-            on:click={() => void analyzeMatchup({ reveal: true })}
-          >
-            {matchupLoading ? "Analyzing Winning Condition…" : "Analyze Winning Condition →"}
-          </button>
-        {/if}
-
-        {#if matchupError}
-          <p class="error-banner" role="alert">{matchupError}</p>
-        {/if}
-
-        {#if matchupLoading}
-          <Skeleton height="220px" />
-        {:else if winningConditionUnlocked && matchup}
-          <section class="verdict-card">
-            <div class="verdict-head">
-              <div>
-                <span class="verdict-kicker">Matchup Intelligence</span>
-                <h2>{matchup.verdict}</h2>
-              </div>
-              <div class="verdict-probs">
-                <span class="wp-ally">Ally {matchup.allyWinProb.toFixed(1)}%</span>
-                <span class="wp-enemy">Enemy {matchup.enemyWinProb.toFixed(1)}%</span>
-              </div>
-            </div>
-
-            <div class="winprob-track winprob-track--lg" aria-hidden="true">
-              <div class="winprob-fill" style={`width:${Math.max(5, Math.min(95, matchup.allyWinProb))}%`}></div>
-            </div>
-
-            <div class="comp-metrics">
-              <div class="comp-box">
-                <span>Draft Score</span>
-                <strong>{matchup.allyScore.toFixed(1)} vs {matchup.enemyScore.toFixed(1)}</strong>
-              </div>
-              <div class="comp-box">
-                <span>Tier Power</span>
-                <strong>{matchup.components.allyTierPower.toFixed(2)} vs {matchup.components.enemyTierPower.toFixed(2)}</strong>
-              </div>
-              <div class="comp-box">
-                <span>Counter Edge</span>
-                <strong>{(matchup.components.allyCounterEdge * 100).toFixed(0)}% vs {(matchup.components.enemyCounterEdge * 100).toFixed(0)}%</strong>
-              </div>
-            </div>
-
-            {#if matchup.details}
-              <div class="verdict-teams">
-                {#each [
-                  { label: "Ally Counter Edges", detail: matchup.details.ally },
-                  { label: "Enemy Counter Edges", detail: matchup.details.enemy }
-                ] as side}
-                  <div class="verdict-team-box">
-                    <h3>{side.label}</h3>
-                    <p class="verdict-lanes">
-                      Covered: {side.detail.coveredLanes.map((l) => l.toUpperCase()).join(", ") || "—"}
-                      {#if side.detail.missingLanes.length > 0}
-                        · Missing: {side.detail.missingLanes.map((l) => l.toUpperCase()).join(", ")}
-                      {/if}
-                    </p>
-                    {#if side.detail.topCounterPairs.length > 0}
-                      <div class="pair-list">
-                        {#each side.detail.topCounterPairs.slice(0, 4) as pair}
-                          <div class="pair-row">
-                            <span class="pair-heroes">
-                              <HeroAvatar name={heroName(pair.counterMlid)} imageKey={heroImage(pair.counterMlid)} size={22} />
-                              <span>{heroName(pair.counterMlid)}</span>
-                              <span class="pair-vs">→</span>
-                              <HeroAvatar name={heroName(pair.enemyMlid)} imageKey={heroImage(pair.enemyMlid)} size={22} />
-                              <span>{heroName(pair.enemyMlid)}</span>
-                            </span>
-                            <span class="pair-score">{scorePct(pair.score)}%</span>
-                          </div>
-                        {/each}
-                      </div>
-                    {:else}
-                      <p class="verdict-lanes">No strong individual counter pairs detected.</p>
-                    {/if}
-                  </div>
-                {/each}
-              </div>
-
-              {#if matchup.details.keyFactors.length > 0}
-                <div class="key-factors">
-                  <h3>Key Strategic Factors</h3>
-                  <ul>
-                    {#each matchup.details.keyFactors as factor}
-                      <li>{factor}</li>
-                    {/each}
-                  </ul>
-                </div>
-              {/if}
-            {/if}
-          </section>
-        {/if}
       </div>
-    {:else if currentAction}
-      <!-- ── Phase 1: 3-Column Desktop / Tabbed Mobile Draft Stage ── -->
-      <div class="draft-stage">
-        <!-- Left Board (Ally) -->
-        <aside class="board-col board-col--ally" class:mobile-hidden={mobileTab !== "board"}>
-          <div class="board-head">
+
+      <!-- Main Workspace (Desktop 3-col / Mobile Single-Viewport Stack) -->
+      <div class="cockpit-workspace">
+        <!-- Desktop Left Roster (Ally) -->
+        <aside class="side-roster side-roster--ally">
+          <div class="roster-head">
             <h3>Ally (Blue)</h3>
-            <span>{allyPicks.length}/5 Picks</span>
+            <span>{allyPicks.length}/5</span>
           </div>
-          <div class="board-slots">
+          <div class="roster-slots">
             {#each allySlotMlids as mlid, i}
-              {@const assignedLane = mlid ? activeAllyFeas.heroToLane[mlid] : null}
+              {@const lane = mlid ? activeAllyFeas.heroToLane[mlid] : null}
               <div
-                class="board-slot"
-                class:filled={mlid !== null}
+                class="roster-slot"
                 class:target={currentAction.type === "pick" && currentAction.side === "ally" && allySlotMlids.indexOf(null) === i}
               >
-                <span class="slot-idx">{assignedLane ? assignedLane.toUpperCase() : `P${i + 1}`}</span>
+                <span class="roster-lane">{lane ? (SHORT_LANE[lane] ?? lane) : `P${i + 1}`}</span>
                 {#if mlid}
-                  <HeroAvatar name={heroName(mlid)} imageKey={heroImage(mlid)} size={34} />
-                  <span class="slot-name">{heroName(mlid)}</span>
+                  <HeroAvatar name={heroName(mlid)} imageKey={heroImage(mlid)} size={28} />
+                  <span class="roster-name">{heroName(mlid)}</span>
                 {:else}
-                  <span class="slot-wait">Open slot</span>
+                  <span class="roster-wait">Open</span>
                 {/if}
               </div>
             {/each}
           </div>
-          <div class="board-bans">
+          <div class="roster-bans">
             <small>Ally Bans ({allyBans.length})</small>
-            {#if allyBans.length > 0}
-              <div class="ban-chips">
-                {#each allyBans as mlid}
-                  <span class="ban-chip">
-                    <HeroAvatar name={heroName(mlid)} imageKey={heroImage(mlid)} size={20} />
-                    <span>{heroName(mlid)}</span>
-                  </span>
-                {/each}
-              </div>
-            {:else}
-              <p class="ban-empty">No bans yet</p>
-            {/if}
+            <div class="roster-ban-row">
+              {#each allyBans as mlid}
+                <HeroAvatar name={heroName(mlid)} imageKey={heroImage(mlid)} size={22} />
+              {/each}
+            </div>
           </div>
         </aside>
 
-        <!-- Center Stage: AI Mastermind + Hero Pool -->
-        <div class="center-col">
-          <!-- Tab 1: AI Mastermind -->
-          <section class="stage-panel" class:mobile-hidden={mobileTab !== "mastermind"}>
-            <div class="panel-head">
-              <div>
-                <h2>AI Mastermind</h2>
-                <p>
-                  {currentAction.type === "ban"
-                    ? "Priority denial & protection targets for this ban phase."
-                    : "Highest-impact picks ranked by tier, counter, synergy & lane fit."}
-                </p>
+        <!-- Center Focus: AI Rail + Compact Filter + Dense Scrollable Hero Pool -->
+        <div class="center-focus">
+          <!-- Horizontal AI Mastermind Rail -->
+          <div class="ai-rail-wrap">
+            <div class="ai-rail-head">
+              <div class="ai-title-group">
+                <span class="ai-badge">AI</span>
+                {#if loading}
+                  <span class="ai-syncing" aria-label="Updating recommendations">syncing…</span>
+                {/if}
               </div>
-              <div class="subfilter-pills">
+
+              <div class="ai-subpills">
                 {#if currentAction.type === "ban"}
                   <button
                     type="button"
-                    class="subpill"
+                    class="ai-subpill"
                     class:active={mastermindFilter === "recommended"}
                     on:click={() => (mastermindFilter = "recommended")}
                   >
@@ -1289,227 +1236,126 @@
                   </button>
                   <button
                     type="button"
-                    class="subpill"
+                    class="ai-subpill"
                     class:active={mastermindFilter === "meta"}
                     on:click={() => (mastermindFilter = "meta")}
                   >
-                    Meta Threats
+                    Threats
                   </button>
                 {:else}
                   <button
                     type="button"
-                    class="subpill"
+                    class="ai-subpill"
                     class:active={mastermindFilter === "recommended"}
                     on:click={() => (mastermindFilter = "recommended")}
                   >
-                    Best Overall
+                    Best
                   </button>
                   <button
                     type="button"
-                    class="subpill"
+                    class="ai-subpill"
                     class:active={mastermindFilter === "meta"}
                     on:click={() => (mastermindFilter = "meta")}
                   >
-                    Meta / Flex
+                    Meta
                   </button>
                   <button
                     type="button"
-                    class="subpill"
+                    class="ai-subpill"
                     class:active={mastermindFilter === "counter"}
                     on:click={() => (mastermindFilter = "counter")}
                   >
-                    Counters
+                    Counter
                   </button>
                 {/if}
               </div>
             </div>
 
-            {#if pinnedHero && pinnedHeroAvailable}
-              {@const pinnedState = actionStateFor(pinnedHero.mlid)}
-              <div class="pinned-banner pinned-banner--inline">
-                <div class="pinned-left">
-                  <HeroAvatar name={pinnedHero.name} imageKey={pinnedHero.imageKey} size={32} />
-                  <div>
-                    <span class="pinned-kicker">Focus Hero</span>
-                    <strong>{pinnedHero.name}</strong>
-                  </div>
-                </div>
-                <div class="pinned-actions">
-                  <button
-                    type="button"
-                    class="act-pill"
-                    disabled={pinnedState.disabled}
-                    on:click={() => applyHero(pinnedHero.mlid)}
-                  >
-                    {pinnedState.disabled ? pinnedState.tag : currentAction.type === "ban" ? "Ban Now" : "Pick Now"}
-                  </button>
-                  <button type="button" class="pinned-clear" on:click={clearPinnedHero} aria-label="Clear focus hero">
-                    ✕
-                  </button>
-                </div>
-              </div>
-            {/if}
-
             {#if analyzeError}
-              <p class="error-banner" role="alert">{analyzeError}</p>
-            {/if}
-
-            {#if loading && activeRecommendations.length === 0}
-              <div class="skeleton-stack">
-                <Skeleton height="112px" />
-                <Skeleton height="112px" />
-                <Skeleton height="112px" />
+              <p class="rail-error" role="alert">{analyzeError}</p>
+            {:else if loading && activeRecommendations.length === 0}
+              <div class="ai-rail">
+                <div class="ai-chip-skeleton"><Skeleton height="64px" /></div>
+                <div class="ai-chip-skeleton"><Skeleton height="64px" /></div>
+                <div class="ai-chip-skeleton"><Skeleton height="64px" /></div>
               </div>
             {:else if activeRecommendations.length > 0}
-              <div class="rec-feed">
+              <div class="ai-rail">
                 {#each activeRecommendations as row, idx (row.mlid)}
                   {@const state = actionStateFor(row.mlid)}
-                  {@const isExpanded = expandedRecMlid === row.mlid}
-                  {@const b = row.breakdown}
-                  <article class="rec-card" class:expanded={isExpanded}>
-                    <div class="rec-card-top">
-                      <button
-                        type="button"
-                        class="rec-expand-area"
-                        aria-expanded={isExpanded}
-                        on:click={() => (expandedRecMlid = isExpanded ? null : row.mlid)}
-                      >
-                        <span class="rank-badge" class:rank-top={idx === 0}>#{idx + 1}</span>
-                        <HeroAvatar name={heroName(row.mlid)} imageKey={heroImage(row.mlid)} size={44} />
-                        <div class="rec-identity">
-                          <div class="rec-name-line">
-                            <strong>{heroName(row.mlid)}</strong>
-                            <span class="tier-pill">{tierLabel(row.score, row.tier)}</span>
-                            {#if row.pickPhase && currentAction.type === "pick"}
-                              <span class="phase-chip">{row.pickPhase}</span>
-                            {/if}
-                          </div>
-                          <span class="rec-sub">{heroMetaSub(row.mlid)}</span>
-                        </div>
-                      </button>
+                  {@const sigs = recSignals(row, currentAction.type === "ban").slice(0, 2)}
+                  <div class="ai-chip-card" class:ai-top={idx === 0}>
+                    <div class="ai-chip-top">
+                      <span class="ai-rank">#{idx + 1}</span>
+                      <HeroAvatar name={heroName(row.mlid)} imageKey={heroImage(row.mlid)} size={28} />
+                      <div class="ai-chip-meta">
+                        <strong>{heroName(row.mlid)}</strong>
+                        <span class="ai-tier">{tierLabel(row.score, row.tier)}</span>
+                      </div>
+                    </div>
 
+                    {#if sigs.length > 0}
+                      <div class="ai-chip-sigs">
+                        {#each sigs as s}
+                          <span>{s.label} <b>{s.val}%</b></span>
+                        {/each}
+                      </div>
+                    {/if}
+
+                    <div class="ai-chip-btns">
                       <button
                         type="button"
-                        class="act-pill"
-                        class:act-pill--ban={currentAction.type === "ban"}
+                        class="ai-act-btn"
+                        class:is-ban={currentAction.type === "ban"}
                         disabled={state.disabled}
                         on:click={() => applyHero(row.mlid)}
                       >
-                        {state.disabled ? (state.tag ?? "LOCKED") : currentAction.type === "ban" ? "Ban" : "Pick"}
+                        {state.disabled ? (state.tag ?? "LOCK") : currentAction.type === "ban" ? "Ban" : "Pick"}
+                      </button>
+                      <button
+                        type="button"
+                        class="ai-info-btn"
+                        aria-label={`Inspect ${heroName(row.mlid)}`}
+                        on:click={() => (inspectedRec = row)}
+                      >
+                        ⓘ
                       </button>
                     </div>
-
-                    {#if b}
-                      <div class="signal-grid">
-                        {#if currentAction.type === "ban"}
-                          {#each [
-                            { label: "Deny", val: breakdownPct(b.denialValue ?? b.denyValue) },
-                            { label: "Protect", val: breakdownPct(b.protectionValue) },
-                            { label: "Tier", val: breakdownPct(b.tierPower) },
-                            { label: "Counter", val: breakdownPct(b.counterImpact) }
-                          ] as sig}
-                            <div class="sig-box">
-                              <div class="sig-head"><span>{sig.label}</span><strong>{sig.val}%</strong></div>
-                              <div class="sig-bar" aria-hidden="true"><div class="sig-fill" style={`width:${sig.val}%`}></div></div>
-                            </div>
-                          {/each}
-                        {:else}
-                          {#each [
-                            { label: "Tier", val: breakdownPct(b.tierPower) },
-                            { label: "Counter", val: breakdownPct(b.counterImpact) },
-                            { label: "Synergy", val: breakdownPct(b.synergyValue) },
-                            { label: "Lane Fit", val: breakdownPct(b.laneCoverage ?? b.feasibilityGain) }
-                          ] as sig}
-                            <div class="sig-box">
-                              <div class="sig-head"><span>{sig.label}</span><strong>{sig.val}%</strong></div>
-                              <div class="sig-bar" aria-hidden="true"><div class="sig-fill" style={`width:${sig.val}%`}></div></div>
-                            </div>
-                          {/each}
-                        {/if}
-                      </div>
-                    {/if}
-
-                    <button
-                      type="button"
-                      class="rec-reason-toggle"
-                      aria-expanded={isExpanded}
-                      on:click={() => (expandedRecMlid = isExpanded ? null : row.mlid)}
-                    >
-                      <span>{shortMetricSummary(row)}</span>
-                      <span class="chevron" aria-hidden="true">{isExpanded ? "▲" : "▼"}</span>
-                    </button>
-
-                    {#if isExpanded}
-                      <div class="rec-drawer">
-                        {#if row.reasons && row.reasons.length > 0}
-                          <ul class="drawer-reasons">
-                            {#each row.reasons as r}
-                              <li>{r}</li>
-                            {/each}
-                          </ul>
-                        {/if}
-                        <div class="drawer-links">
-                          <a class="qlink" href={`/hero-statistics?hero=${row.mlid}`}>Stats</a>
-                          <a class="qlink" href={`/counter-pick?hero=${row.mlid}`}>Counter →</a>
-                        </div>
-                      </div>
-                    {/if}
-                  </article>
+                  </div>
                 {/each}
               </div>
-            {:else}
-              <p class="pool-empty">No recommendations returned for this turn. Pick directly from Hero Pool.</p>
             {/if}
-          </section>
+          </div>
 
-          <!-- Tab 2: Hero Pool -->
-          <section class="stage-panel" class:mobile-hidden={mobileTab !== "pool"}>
-            <div class="pool-controls">
-              <div class="search-row">
-                <div class="search-wrap">
-                  <input
-                    bind:this={poolSearchEl}
-                    class="search-input"
-                    type="search"
-                    placeholder={`Search hero to ${currentAction.type}…`}
-                    bind:value={poolSearchQuery}
-                    autocomplete="off"
-                    spellcheck="false"
-                  />
-                  {#if poolSearchQuery}
-                    <button
-                      type="button"
-                      class="search-clear"
-                      on:click={() => (poolSearchQuery = "")}
-                      aria-label="Clear search"
-                    >
-                      ✕
-                    </button>
-                  {/if}
-                </div>
-                {#if hasPoolFilter}
-                  <button type="button" class="reset-btn" on:click={resetPoolFilters}>Reset</button>
-                {/if}
-              </div>
-
-              <div class="filter-strip" aria-label="Filter hero pool">
+          <!-- Single-Row Compact Filter Toolbar -->
+          <div class="pool-toolbar">
+            <div class="pool-filter-strip" aria-label="Filter hero pool">
+              <button
+                type="button"
+                class="pchip"
+                class:selected={!poolLaneFilter && !poolRoleFilter}
+                on:click={() => { poolLaneFilter = ""; poolRoleFilter = ""; }}
+              >
+                All
+              </button>
+              {#if !showRoleStrip}
                 {#each LANES as lane}
                   <button
                     type="button"
-                    class="filter-chip"
+                    class="pchip"
                     class:selected={poolLaneFilter === lane}
                     on:click={() => (poolLaneFilter = poolLaneFilter === lane ? "" : lane)}
                     aria-pressed={poolLaneFilter === lane}
                   >
                     <img src={LANE_ICON_PATHS[lane]} alt="" loading="lazy" />
-                    <span>{lane.toUpperCase()}</span>
+                    <span>{SHORT_LANE[lane] ?? lane.toUpperCase()}</span>
                   </button>
                 {/each}
-                <span class="filter-divider" aria-hidden="true"></span>
+              {:else}
                 {#each ROLES as role}
                   <button
                     type="button"
-                    class="filter-chip"
+                    class="pchip"
                     class:selected={poolRoleFilter === role}
                     on:click={() => (poolRoleFilter = poolRoleFilter === role ? "" : role)}
                     aria-pressed={poolRoleFilter === role}
@@ -1518,9 +1364,35 @@
                     <span>{roleLabel(role)}</span>
                   </button>
                 {/each}
-              </div>
+              {/if}
             </div>
 
+            <div class="toolbar-right">
+              <input
+                class="desktop-search"
+                type="search"
+                placeholder="Search hero…"
+                bind:value={poolSearchQuery}
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button
+                type="button"
+                class="mode-switch-pill"
+                on:click={() => (showRoleStrip = !showRoleStrip)}
+              >
+                {showRoleStrip ? "Lanes" : "Roles"}
+              </button>
+              {#if hasPoolFilter}
+                <button type="button" class="reset-mini" on:click={resetPoolFilters} aria-label="Reset filters">
+                  ✕
+                </button>
+              {/if}
+            </div>
+          </div>
+
+          <!-- Dense Independently Scrollable Hero Pool -->
+          <div class="pool-scroll">
             {#if filteredPoolHeroes.length > 0}
               <div class="hero-grid">
                 {#each filteredPoolHeroes as hero (hero.mlid)}
@@ -1536,68 +1408,259 @@
                     {#if st.tag}
                       <span class="hero-tag">{st.tag}</span>
                     {/if}
-                    <HeroAvatar name={hero.name} imageKey={hero.imageKey} size={40} />
+                    <HeroAvatar name={hero.name} imageKey={hero.imageKey} size={34} />
                     <span class="hero-name">{hero.name}</span>
                   </button>
                 {/each}
               </div>
             {:else}
               <div class="pool-empty">
-                <p>No heroes match your filter.</p>
-                <button type="button" class="reset-btn" on:click={resetPoolFilters}>Reset filters</button>
+                <p>No heroes match.</p>
+                <button type="button" class="hud-btn" on:click={resetPoolFilters}>Reset filters</button>
               </div>
             {/if}
-          </section>
+          </div>
         </div>
 
-        <!-- Right Board (Enemy) -->
-        <aside class="board-col board-col--enemy" class:mobile-hidden={mobileTab !== "board"}>
-          <div class="board-head">
+        <!-- Desktop Right Roster (Enemy) -->
+        <aside class="side-roster side-roster--enemy">
+          <div class="roster-head">
             <h3>Enemy (Red)</h3>
-            <span>{enemyPicks.length}/5 Picks</span>
+            <span>{enemyPicks.length}/5</span>
           </div>
-          <div class="board-slots">
+          <div class="roster-slots">
             {#each enemySlotMlids as mlid, i}
-              {@const assignedLane = mlid ? activeEnemyFeas.heroToLane[mlid] : null}
+              {@const lane = mlid ? activeEnemyFeas.heroToLane[mlid] : null}
               <div
-                class="board-slot"
-                class:filled={mlid !== null}
+                class="roster-slot"
                 class:target={currentAction.type === "pick" && currentAction.side === "enemy" && enemySlotMlids.indexOf(null) === i}
               >
-                <span class="slot-idx">{assignedLane ? assignedLane.toUpperCase() : `P${i + 1}`}</span>
+                <span class="roster-lane">{lane ? (SHORT_LANE[lane] ?? lane) : `P${i + 1}`}</span>
                 {#if mlid}
-                  <HeroAvatar name={heroName(mlid)} imageKey={heroImage(mlid)} size={34} />
-                  <span class="slot-name">{heroName(mlid)}</span>
+                  <HeroAvatar name={heroName(mlid)} imageKey={heroImage(mlid)} size={28} />
+                  <span class="roster-name">{heroName(mlid)}</span>
                 {:else}
-                  <span class="slot-wait">Open slot</span>
+                  <span class="roster-wait">Open</span>
                 {/if}
               </div>
             {/each}
           </div>
-          <div class="board-bans">
+          <div class="roster-bans">
             <small>Enemy Bans ({enemyBans.length})</small>
-            {#if enemyBans.length > 0}
-              <div class="ban-chips">
-                {#each enemyBans as mlid}
-                  <span class="ban-chip">
-                    <HeroAvatar name={heroName(mlid)} imageKey={heroImage(mlid)} size={20} />
-                    <span>{heroName(mlid)}</span>
-                  </span>
-                {/each}
-              </div>
-            {:else}
-              <p class="ban-empty">No bans yet</p>
-            {/if}
+            <div class="roster-ban-row">
+              {#each enemyBans as mlid}
+                <HeroAvatar name={heroName(mlid)} imageKey={heroImage(mlid)} size={22} />
+              {/each}
+            </div>
           </div>
         </aside>
       </div>
-    {/if}
-  {/if}
 
-  {#if showBackToTop}
-    <button type="button" class="back-to-top" on:click={scrollToTop} aria-label="Scroll back to top">
-      ↑ Top
-    </button>
+      <!-- Mobile Floating Search Input Overlay -->
+      {#if floatingSearchOpen}
+        <div class="floating-search-bar">
+          <input
+            bind:this={searchInputEl}
+            class="fsearch-input"
+            type="search"
+            placeholder={`Search hero to ${currentAction.type}…`}
+            bind:value={poolSearchQuery}
+            autocomplete="off"
+            spellcheck="false"
+          />
+          {#if poolSearchQuery}
+            <button type="button" class="fsearch-clear" on:click={() => (poolSearchQuery = "")} aria-label="Clear search">
+              ✕
+            </button>
+          {/if}
+          <button type="button" class="fsearch-done" on:click={() => (floatingSearchOpen = false)}>
+            Done
+          </button>
+        </div>
+      {/if}
+
+      <!-- Mobile Floating Bottom Action Pill Bar -->
+      <div class="floating-bar">
+        {#if pinnedHero && pinnedHeroAvailable}
+          {@const pinnedState = actionStateFor(pinnedHero.mlid)}
+          <button
+            type="button"
+            class="fbar-focus"
+            disabled={pinnedState.disabled}
+            on:click={() => applyHero(pinnedHero.mlid)}
+          >
+            <HeroAvatar name={pinnedHero.name} imageKey={pinnedHero.imageKey} size={20} />
+            <span>{pinnedHero.name} · {currentAction.type === "ban" ? "Ban" : "Pick"}</span>
+          </button>
+        {/if}
+
+        <button
+          type="button"
+          class="fbar-btn"
+          class:active={floatingSearchOpen || Boolean(poolSearchQuery)}
+          on:click={() => void toggleFloatingSearch()}
+        >
+          <span>Search</span>
+          {#if poolSearchQuery}
+            <span class="fbar-query">{poolSearchQuery}</span>
+          {/if}
+        </button>
+
+        <button
+          type="button"
+          class="fbar-btn"
+          disabled={draftHistory.length === 0}
+          on:click={undoLastAction}
+        >
+          Undo
+        </button>
+
+        <button
+          type="button"
+          class="fbar-btn"
+          class:active={floatingDrawerOpen}
+          on:click={() => (floatingDrawerOpen = !floatingDrawerOpen)}
+        >
+          Board &amp; ⚙
+        </button>
+      </div>
+    </div>
+
+    <!-- Floating Settings & Full Board Modal Sheet -->
+    {#if floatingDrawerOpen}
+      <div class="sheet-wrap">
+        <button
+          type="button"
+          class="sheet-backdrop"
+          aria-label="Close board sheet"
+          on:click={() => (floatingDrawerOpen = false)}
+        ></button>
+        <div class="sheet-panel" role="dialog" aria-modal="true" aria-label="Draft Board and Settings">
+          <div class="sheet-head">
+            <div>
+              <strong>Draft Board &amp; Engine</strong>
+              <span>{mode.toUpperCase()} · {allyPickOrder === "first" ? "Blue First Pick" : "Red Second Pick"}</span>
+            </div>
+            <button type="button" class="sheet-close" on:click={() => (floatingDrawerOpen = false)} aria-label="Close">
+              ✕
+            </button>
+          </div>
+
+          <label class="sheet-engine-row">
+            <span>Intelligence Engine</span>
+            <select class="engine-select engine-select--full" value={$engine} on:change={handleEngineSelect}>
+              {#each engineChoices as choice}
+                <option value={choice.id} disabled={!choice.selectable}>
+                  {choice.label}
+                </option>
+              {/each}
+            </select>
+          </label>
+
+          <div class="sheet-rosters">
+            <div class="sheet-roster-col">
+              <strong>Ally ({allyPicks.length}/5)</strong>
+              {#each allySlotMlids as mlid, i}
+                {@const lane = mlid ? activeAllyFeas.heroToLane[mlid] : null}
+                <div class="sheet-slot">
+                  <span>{lane ? (SHORT_LANE[lane] ?? lane) : `A${i + 1}`}</span>
+                  <b>{mlid ? heroName(mlid) : "Open"}</b>
+                </div>
+              {/each}
+              <small>Bans: {allyBans.map(heroName).join(", ") || "None"}</small>
+            </div>
+            <div class="sheet-roster-col sheet-roster-col--enemy">
+              <strong>Enemy ({enemyPicks.length}/5)</strong>
+              {#each enemySlotMlids as mlid, i}
+                {@const lane = mlid ? activeEnemyFeas.heroToLane[mlid] : null}
+                <div class="sheet-slot">
+                  <span>{lane ? (SHORT_LANE[lane] ?? lane) : `E${i + 1}`}</span>
+                  <b>{mlid ? heroName(mlid) : "Open"}</b>
+                </div>
+              {/each}
+              <small>Bans: {enemyBans.map(heroName).join(", ") || "None"}</small>
+            </div>
+          </div>
+
+          <div class="sheet-footer">
+            <button type="button" class="hud-btn hud-btn--danger" on:click={resetDraft}>
+              Reset Draft
+            </button>
+            <button type="button" class="hud-btn" on:click={() => (floatingDrawerOpen = false)}>
+              Back to Draft
+            </button>
+          </div>
+        </div>
+      </div>
+    {/if}
+
+    <!-- Floating AI Tactical Breakdown Sheet -->
+    {#if inspectedRec}
+      {@const state = actionStateFor(inspectedRec.mlid)}
+      {@const covered = heroCoveredMissingLanes(inspectedRec.mlid)}
+      {@const sigs = recSignals(inspectedRec, currentAction.type === "ban")}
+      <div class="sheet-wrap">
+        <button
+          type="button"
+          class="sheet-backdrop"
+          aria-label="Close tactical details"
+          on:click={() => (inspectedRec = null)}
+        ></button>
+        <div class="sheet-panel" role="dialog" aria-modal="true" aria-label={heroName(inspectedRec.mlid)}>
+          <div class="sheet-head">
+            <div class="sheet-hero-id">
+              <HeroAvatar name={heroName(inspectedRec.mlid)} imageKey={heroImage(inspectedRec.mlid)} size={42} />
+              <div>
+                <strong>{heroName(inspectedRec.mlid)}</strong>
+                <span>{heroMetaSub(inspectedRec.mlid)} · Tier {tierLabel(inspectedRec.score, inspectedRec.tier)}</span>
+              </div>
+            </div>
+            <button type="button" class="sheet-close" on:click={() => (inspectedRec = null)} aria-label="Close">
+              ✕
+            </button>
+          </div>
+
+          {#if sigs.length > 0}
+            <div class="signal-grid">
+              {#each sigs as sig}
+                <div class="sig-box">
+                  <div class="sig-head"><span>{sig.label}</span><strong>{sig.val}%</strong></div>
+                  <div class="sig-bar" aria-hidden="true"><div class="sig-fill" style={`width:${sig.val}%`}></div></div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+
+          {#if covered.length > 0}
+            <p class="sheet-cover">Fills open lane: {covered.map((l) => laneLabel(l)).join(", ")}</p>
+          {/if}
+
+          {#if inspectedRec.reasons && inspectedRec.reasons.length > 0}
+            <ul class="drawer-reasons">
+              {#each inspectedRec.reasons as r}
+                <li>{r}</li>
+              {/each}
+            </ul>
+          {/if}
+
+          <div class="sheet-footer">
+            <div class="sheet-links">
+              <a class="qlink" href={`/hero-statistics?hero=${inspectedRec.mlid}`}>Stats</a>
+              <a class="qlink" href={`/counter-pick?hero=${inspectedRec.mlid}`}>Counter →</a>
+            </div>
+            <button
+              type="button"
+              class="act-pill"
+              class:act-pill--ban={currentAction.type === "ban"}
+              disabled={state.disabled}
+              on:click={() => inspectedRec && applyHero(inspectedRec.mlid)}
+            >
+              {state.disabled ? (state.tag ?? "LOCKED") : `${currentAction.type === "ban" ? "Ban" : "Pick"} ${heroName(inspectedRec.mlid)}`}
+            </button>
+          </div>
+        </div>
+      </div>
+    {/if}
   {/if}
 </section>
 
@@ -1617,101 +1680,99 @@
   .dm-root {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 14px;
     width: 100%;
     max-width: 100%;
-    padding-bottom: 84px;
   }
 
-  /* Phase 0: Setup Card */
+  /* Phase 0: Compact Setup */
   .setup-card {
     display: grid;
-    gap: 16px;
-    padding: 16px;
-    border-radius: 18px;
+    gap: 12px;
+    padding: 14px;
+    border-radius: 16px;
     border: 1px solid rgba(0, 229, 255, 0.24);
-    background: rgba(6, 23, 46, 0.82);
+    background: rgba(6, 23, 46, 0.84);
   }
 
   .setup-title {
-    font-size: clamp(1.35rem, 4vw, 1.9rem);
+    font-size: clamp(1.25rem, 4vw, 1.8rem);
     font-weight: 800;
     color: var(--p-text);
-    margin-bottom: 4px;
+    margin-bottom: 3px;
   }
 
   .setup-sub {
-    font-size: 0.84rem;
+    font-size: 0.78rem;
     color: #a9cbe8;
-    line-height: 1.45;
+    line-height: 1.4;
   }
 
   .setup-block {
     display: grid;
-    gap: 8px;
+    gap: 6px;
   }
 
   .setup-block h2 {
-    font-size: 0.9rem;
+    font-size: 0.82rem;
     font-weight: 700;
     color: var(--p-ice);
   }
 
   .mode-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
   }
 
   .mode-card {
     display: grid;
     gap: 2px;
-    text-align: left;
-    min-height: 54px;
-    padding: 10px 13px;
-    border-radius: 12px;
+    text-align: center;
+    min-height: 50px;
+    padding: 8px 6px;
+    border-radius: 11px;
     border: 1px solid rgba(0, 229, 255, 0.2);
-    background: rgba(2, 7, 18, 0.6);
+    background: rgba(2, 7, 18, 0.62);
     color: var(--p-text);
   }
 
   .mode-card strong {
-    font-size: 0.9rem;
+    font-size: 0.78rem;
   }
 
   .mode-card span {
-    font-size: 0.74rem;
+    font-size: 0.64rem;
     color: var(--muted);
   }
 
   .mode-card.selected {
     border-color: var(--p-cyan);
-    background: rgba(0, 123, 255, 0.24);
+    background: rgba(0, 123, 255, 0.26);
     box-shadow: inset 0 0 0 1px rgba(0, 229, 255, 0.35);
   }
 
   .side-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 9px;
+    gap: 8px;
   }
 
   .side-btn {
     display: grid;
-    gap: 3px;
+    gap: 2px;
     text-align: left;
-    min-height: 58px;
-    padding: 12px 14px;
-    border-radius: 13px;
+    min-height: 54px;
+    padding: 10px 13px;
+    border-radius: 12px;
     color: var(--p-text);
   }
 
   .side-btn strong {
-    font-size: 0.92rem;
+    font-size: 0.88rem;
   }
 
   .side-btn span {
-    font-size: 0.76rem;
+    font-size: 0.72rem;
     color: #cde6fa;
   }
 
@@ -1730,44 +1791,34 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 8px 11px;
-    border-radius: 12px;
+    padding: 8px 10px;
+    border-radius: 11px;
     border: 1px solid rgba(0, 229, 255, 0.38);
     background: rgba(0, 71, 199, 0.22);
-  }
-
-  .pinned-banner--inline {
-    margin-bottom: 10px;
   }
 
   .pinned-left {
     display: flex;
     align-items: center;
-    gap: 9px;
+    gap: 8px;
     min-width: 0;
   }
 
   .pinned-kicker {
     display: block;
-    font-size: 0.65rem;
+    font-size: 0.62rem;
     font-weight: 700;
     color: var(--p-cyan);
   }
 
   .pinned-left strong {
-    font-size: 0.88rem;
+    font-size: 0.84rem;
     color: var(--p-text);
   }
 
-  .pinned-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
   .pinned-clear {
-    min-width: 32px;
-    min-height: 32px;
+    min-width: 30px;
+    min-height: 30px;
     border-radius: 8px;
     border: 1px solid rgba(0, 229, 255, 0.22);
     background: transparent;
@@ -1775,47 +1826,41 @@
     padding: 2px;
   }
 
-  /* Sticky Mobile Draft HUD (< 1024px) */
-  .desktop-hud {
-    display: none;
-  }
-
-  .mobile-hud {
-    position: sticky;
+  /* Phase 1: Single-Viewport Focused Draft Cockpit */
+  .dm-cockpit {
+    position: fixed;
     top: 57px;
-    z-index: 30;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 7px;
-    width: 100%;
-    max-width: 100%;
-    padding: 8px 0 9px;
-    background: rgba(2, 7, 18, 0.95);
-    backdrop-filter: blur(10px);
-    border-bottom: 1px solid rgba(0, 229, 255, 0.2);
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 25;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    overflow: hidden;
+    background: var(--p-bg);
+    padding: 6px 8px env(safe-area-inset-bottom);
   }
 
-  .hud-top-row {
+  .cockpit-top {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: 8px;
+    flex-shrink: 0;
     min-width: 0;
-    width: 100%;
   }
 
   .turn-pill {
-    padding: 6px 9px;
+    padding: 4px 9px;
     border-radius: 999px;
-    font-size: 0.68rem;
+    font-size: 0.66rem;
     font-weight: 800;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    border: 1px solid rgba(0, 229, 255, 0.35);
-    background: rgba(0, 123, 255, 0.22);
+    border: 1px solid rgba(0, 229, 255, 0.4);
+    background: rgba(0, 123, 255, 0.24);
     color: var(--p-ice);
-    min-width: 0;
+    flex-shrink: 0;
   }
 
   .turn-pill.turn-enemy {
@@ -1824,76 +1869,22 @@
     color: #fecdd3;
   }
 
-  .turn-pill.turn-done {
-    border-color: rgba(74, 222, 128, 0.48);
-    background: rgba(6, 50, 25, 0.65);
-    color: #86efac;
-  }
-
-  .hud-actions {
+  .top-winprob {
     display: flex;
     align-items: center;
-    gap: 5px;
-    flex-shrink: 0;
-  }
-
-  .hud-btn {
-    min-height: 36px;
-    padding: 5px 9px;
-    border-radius: 9px;
-    border: 1px solid rgba(0, 229, 255, 0.26);
-    background: var(--p-navy);
-    color: var(--p-text);
-    font-size: 0.72rem;
-    font-weight: 700;
-    white-space: nowrap;
-  }
-
-  .hud-btn:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-
-  .hud-btn--danger {
-    border-color: rgba(255, 130, 130, 0.34);
-    background: rgba(120, 32, 44, 0.42);
-    color: #ffd7da;
-  }
-
-  .engine-select-wrap {
-    flex-shrink: 0;
-  }
-
-  .engine-select {
-    min-height: 36px;
-    max-width: 98px;
-    border-radius: 9px;
-    border: 1px solid rgba(0, 229, 255, 0.3);
-    background: var(--p-navy);
-    color: var(--p-text);
-    font-size: 0.71rem;
-    font-weight: 600;
-    padding: 5px 6px;
-  }
-
-  .engine-select--full {
-    width: 100%;
-    max-width: none;
-    min-height: 44px;
-    font-size: 0.84rem;
-    padding: 8px 12px;
-  }
-
-  .winprob-strip {
-    display: grid;
-    gap: 3px;
-  }
-
-  .winprob-labels {
-    display: flex;
-    justify-content: space-between;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+    justify-content: flex-end;
     font-size: 0.68rem;
     font-weight: 800;
+  }
+
+  .top-mode-note {
+    font-size: 0.64rem;
+    font-weight: 700;
+    color: var(--muted);
+    white-space: nowrap;
   }
 
   .wp-ally {
@@ -1912,9 +1903,9 @@
     overflow: hidden;
   }
 
-  .winprob-track--sm {
-    width: 110px;
-    height: 6px;
+  .winprob-track--inline {
+    max-width: 110px;
+    height: 5px;
   }
 
   .winprob-track--lg {
@@ -1923,32 +1914,47 @@
 
   .winprob-fill {
     height: 100%;
-    background: linear-gradient(90deg, var(--p-blue), var(--p-cyan));
     border-radius: 999px;
+    background: linear-gradient(90deg, var(--p-blue), var(--p-cyan));
   }
 
-  .broadcast-strip {
+  .desktop-top-actions {
+    display: none;
+  }
+
+  /* Mobile Compact 5v5 Broadcast Bar */
+  .mobile-comp-bar {
+    display: grid;
+    gap: 4px;
+    flex-shrink: 0;
+    padding: 5px 6px;
+    border-radius: 12px;
+    border: 1px solid rgba(0, 229, 255, 0.18);
+    background: rgba(6, 23, 46, 0.72);
+  }
+
+  .comp-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: 5px;
     min-width: 0;
-    width: 100%;
   }
 
   .mini-team {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 4px;
+    gap: 3px;
     flex: 1;
     min-width: 0;
   }
 
   .mini-slot {
-    height: 32px;
-    border-radius: 8px;
+    position: relative;
+    height: 30px;
+    border-radius: 7px;
     border: 1px solid rgba(0, 229, 255, 0.18);
-    background: rgba(6, 23, 46, 0.72);
+    background: rgba(2, 7, 18, 0.75);
     display: grid;
     place-items: center;
     overflow: hidden;
@@ -1960,343 +1966,742 @@
 
   .mini-slot.active-target {
     border-color: var(--p-cyan);
-    box-shadow: 0 0 0 1px rgba(0, 229, 255, 0.35);
+    box-shadow: 0 0 0 1px rgba(0, 229, 255, 0.45);
   }
 
   .mini-team--enemy .mini-slot.active-target {
     border-color: #fb7185;
-    box-shadow: 0 0 0 1px rgba(251, 113, 133, 0.4);
+    box-shadow: 0 0 0 1px rgba(251, 113, 133, 0.45);
+  }
+
+  .mini-lane {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    background: rgba(2, 7, 18, 0.86);
+    color: var(--p-ice);
+    font-size: 0.46rem;
+    font-weight: 800;
+    text-align: center;
+    line-height: 1.1;
   }
 
   .mini-empty {
-    font-size: 0.6rem;
+    font-size: 0.56rem;
     font-weight: 700;
     color: var(--muted);
   }
 
   .vs-sep {
-    font-size: 0.65rem;
+    font-size: 0.58rem;
     font-weight: 800;
     color: var(--muted);
     flex-shrink: 0;
   }
 
-  .hud-meta-line {
+  .comp-ban-line {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 4px;
     min-width: 0;
   }
 
-  .hud-bans {
+  .ban-mini-group {
     display: flex;
     align-items: center;
-    gap: 6px;
-    overflow-x: auto;
-    scrollbar-width: none;
+    gap: 2px;
     min-width: 0;
   }
 
-  .hud-bans::-webkit-scrollbar {
-    display: none;
+  .ban-count {
+    font-size: 0.56rem;
+    font-weight: 800;
+    color: #fda4af;
+    margin-right: 2px;
   }
 
-  .ban-tag,
-  .need-tag,
-  .ok-tag {
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: 0.66rem;
+  .ban-mini-group--enemy .ban-count {
+    margin-right: 0;
+    margin-left: 2px;
+  }
+
+  .ban-dot {
+    display: inline-flex;
+    opacity: 0.85;
+  }
+
+  .need-pill,
+  .ok-pill {
+    font-size: 0.58rem;
     font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 999px;
     white-space: nowrap;
   }
 
-  .ban-tag {
-    border: 1px solid rgba(251, 113, 133, 0.32);
-    background: rgba(136, 19, 55, 0.28);
-    color: #fecdd3;
-  }
-
-  .need-tag {
-    border: 1px solid rgba(251, 191, 36, 0.36);
+  .need-pill {
+    border: 1px solid rgba(251, 191, 36, 0.34);
     background: rgba(120, 53, 15, 0.32);
     color: #fde68a;
   }
 
-  .ok-tag {
-    border: 1px solid rgba(74, 222, 128, 0.38);
+  .ok-pill {
+    border: 1px solid rgba(74, 222, 128, 0.36);
     background: rgba(6, 50, 25, 0.55);
     color: #86efac;
   }
 
-  .mobile-tabs {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 4px;
-    padding: 3px;
-    border-radius: 11px;
-    background: var(--p-navy);
-    border: 1px solid rgba(0, 229, 255, 0.2);
-  }
-
-  .mobile-tab {
-    border: none;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--muted);
-    min-height: 38px;
-    padding: 5px 4px;
-    font-size: 0.72rem;
-    font-weight: 700;
-    white-space: nowrap;
+  /* Cockpit Workspace */
+  .cockpit-workspace {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
     overflow: hidden;
-    text-overflow: ellipsis;
   }
 
-  .mobile-tab.active {
-    background: rgba(0, 123, 255, 0.28);
-    color: var(--p-text);
-    box-shadow: inset 0 0 0 1px rgba(0, 229, 255, 0.42);
-  }
-
-  .mobile-hidden {
+  .side-roster {
     display: none;
   }
 
-  /* Stage Layout */
-  .draft-stage {
+  .center-focus {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    overflow: hidden;
+  }
+
+  /* Horizontal AI Mastermind Rail */
+  .ai-rail-wrap {
+    flex-shrink: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
+    gap: 4px;
   }
 
-  .center-col {
-    display: grid;
-    gap: 12px;
-    min-width: 0;
+  .ai-rail-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
   }
 
-  .stage-panel {
-    min-width: 0;
-  }
-
-  .panel-head {
-    display: grid;
-    gap: 8px;
-    margin-bottom: 10px;
-  }
-
-  .panel-head h2 {
-    font-size: 1.04rem;
-    font-weight: 800;
-    color: var(--p-text);
-  }
-
-  .panel-head p {
-    font-size: 0.76rem;
-    color: var(--muted);
-  }
-
-  .subfilter-pills {
+  .ai-title-group {
     display: flex;
     align-items: center;
     gap: 6px;
-    flex-wrap: wrap;
   }
 
-  .subpill {
-    min-height: 36px;
-    padding: 5px 11px;
+  .ai-badge {
+    font-size: 0.66rem;
+    font-weight: 800;
+    color: var(--p-ice);
+    padding: 2px 7px;
     border-radius: 999px;
-    border: 1px solid rgba(0, 229, 255, 0.22);
-    background: rgba(6, 23, 46, 0.8);
+    border: 1px solid rgba(0, 229, 255, 0.34);
+    background: rgba(0, 71, 199, 0.28);
+  }
+
+  .ai-syncing {
+    font-size: 0.62rem;
     color: var(--muted);
-    font-size: 0.73rem;
+  }
+
+  .ai-subpills {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .ai-subpill {
+    min-height: 26px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid rgba(0, 229, 255, 0.18);
+    background: rgba(6, 23, 46, 0.78);
+    color: var(--muted);
+    font-size: 0.64rem;
     font-weight: 700;
   }
 
-  .subpill.active {
+  .ai-subpill.active {
     border-color: var(--p-cyan);
     background: rgba(0, 123, 255, 0.28);
     color: var(--p-text);
   }
 
-  /* AI Mastermind Recommendation Feed */
-  .rec-feed {
-    display: grid;
-    gap: 9px;
+  .ai-rail {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 1px;
   }
 
-  .skeleton-stack {
-    display: grid;
-    gap: 9px;
+  .ai-rail::-webkit-scrollbar {
+    display: none;
   }
 
-  .rec-card {
+  .ai-chip-skeleton {
+    flex: 0 0 132px;
+  }
+
+  .ai-chip-card {
+    flex: 0 0 132px;
     border: 1px solid rgba(0, 229, 255, 0.2);
-    border-radius: 15px;
-    background: rgba(6, 23, 46, 0.82);
-    padding: 11px;
+    border-radius: 11px;
+    background: rgba(6, 23, 46, 0.88);
+    padding: 6px;
     display: grid;
-    gap: 9px;
+    gap: 4px;
   }
 
-  .rec-card.expanded {
-    border-color: rgba(90, 247, 255, 0.55);
-    background: rgba(6, 23, 46, 0.96);
+  .ai-chip-card.ai-top {
+    border-color: rgba(0, 229, 255, 0.5);
   }
 
-  .rec-card-top {
+  .ai-chip-top {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    gap: 5px;
     min-width: 0;
   }
 
-  .rec-expand-area {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    border: none;
-    background: transparent;
-    color: inherit;
-    padding: 0;
-    text-align: left;
+  .ai-rank {
+    font-size: 0.62rem;
+    font-weight: 800;
+    color: var(--p-cyan);
+    flex-shrink: 0;
+  }
+
+  .ai-chip-meta {
+    display: grid;
     min-width: 0;
     flex: 1;
   }
 
-  .rec-expand-area:focus {
-    box-shadow: none;
+  .ai-chip-meta strong {
+    font-size: 0.7rem;
+    color: var(--p-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
-  .rank-badge {
-    font-size: 0.72rem;
+  .ai-tier {
+    font-size: 0.56rem;
     font-weight: 800;
+    color: var(--p-ice);
+  }
+
+  .ai-chip-sigs {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    font-size: 0.56rem;
     color: var(--muted);
-    min-width: 22px;
-    text-align: center;
+  }
+
+  .ai-chip-sigs b {
+    color: var(--p-text);
+  }
+
+  .ai-chip-btns {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .ai-act-btn {
+    flex: 1;
+    min-height: 26px;
+    padding: 2px 6px;
+    border-radius: 7px;
+    border: 1px solid var(--p-cyan);
+    background: rgba(0, 123, 255, 0.28);
+    color: var(--p-text);
+    font-size: 0.64rem;
+    font-weight: 800;
+  }
+
+  .ai-act-btn.is-ban {
+    border-color: rgba(251, 113, 133, 0.6);
+    background: rgba(159, 18, 57, 0.36);
+    color: #ffe4e6;
+  }
+
+  .ai-act-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .ai-info-btn {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 2px;
+    border-radius: 7px;
+    border: 1px solid rgba(0, 229, 255, 0.24);
+    background: rgba(2, 7, 18, 0.68);
+    color: var(--p-ice);
+    font-size: 0.66rem;
+    font-weight: 700;
     flex-shrink: 0;
   }
 
-  .rank-badge.rank-top {
-    color: var(--p-cyan);
+  .rail-error {
+    font-size: 0.7rem;
+    color: #ffc2c2;
   }
 
-  .rec-identity {
-    display: grid;
-    gap: 2px;
-    min-width: 0;
-  }
-
-  .rec-name-line {
+  /* Compact Filter Toolbar */
+  .pool-toolbar {
+    flex-shrink: 0;
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 6px;
     min-width: 0;
   }
 
-  .rec-name-line strong {
-    font-size: 0.96rem;
+  .pool-filter-strip {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow-x: auto;
+    flex: 1;
+    min-width: 0;
+    scrollbar-width: none;
+  }
+
+  .pool-filter-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  .pchip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-height: 30px;
+    padding: 3px 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(0, 229, 255, 0.16);
+    background: rgba(6, 23, 46, 0.78);
+    color: #c7def5;
+    font-size: 0.64rem;
+    font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .pchip img {
+    width: 13px;
+    height: 13px;
+    object-fit: contain;
+  }
+
+  .pchip.selected {
+    border-color: var(--p-cyan);
+    background: rgba(0, 123, 255, 0.3);
+    color: var(--p-text);
+  }
+
+  .toolbar-right {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .desktop-search {
+    display: none;
+  }
+
+  .mode-switch-pill,
+  .reset-mini {
+    min-height: 30px;
+    padding: 3px 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(0, 229, 255, 0.28);
+    background: var(--p-navy);
+    color: var(--p-ice);
+    font-size: 0.64rem;
+    font-weight: 700;
+  }
+
+  /* Dense Scrollable Hero Pool */
+  .pool-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-bottom: 64px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(0, 229, 255, 0.3) transparent;
+  }
+
+  .hero-grid {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 4px;
+  }
+
+  .hero-card {
+    position: relative;
+    border: 1px solid rgba(0, 229, 255, 0.14);
+    background: rgba(6, 23, 46, 0.76);
+    border-radius: 9px;
+    padding: 4px 2px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    text-align: center;
+    min-height: 52px;
+  }
+
+  .hero-card.is-taken {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
+  .hero-tag {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    padding: 1px 3px;
+    border-radius: 4px;
+    background: rgba(2, 7, 18, 0.92);
+    color: var(--muted);
+    font-size: 0.45rem;
+    font-weight: 800;
+    z-index: 2;
+  }
+
+  .hero-name {
+    font-size: 0.55rem;
+    line-height: 1.1;
     color: var(--p-text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    max-width: 100%;
   }
 
-  .tier-pill {
-    padding: 1px 6px;
-    border-radius: 6px;
-    border: 1px solid rgba(0, 229, 255, 0.35);
-    background: rgba(0, 71, 199, 0.3);
+  .pool-empty {
+    border: 1px dashed rgba(0, 229, 255, 0.24);
+    border-radius: 12px;
+    padding: 18px;
+    text-align: center;
+    color: var(--muted);
+    display: grid;
+    gap: 8px;
+    justify-items: center;
+    font-size: 0.78rem;
+  }
+
+  /* Floating Bottom Bar & Floating Search Overlay (Mobile) */
+  .floating-search-bar {
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    bottom: calc(60px + env(safe-area-inset-bottom));
+    z-index: 45;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 13px;
+    border: 1px solid var(--p-cyan);
+    background: rgba(6, 23, 46, 0.98);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6);
+  }
+
+  .fsearch-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    color: var(--p-text);
+    font-size: 16px;
+    outline: none;
+    padding: 4px;
+  }
+
+  .fsearch-clear,
+  .fsearch-done {
+    min-height: 34px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(0, 229, 255, 0.28);
+    background: rgba(2, 7, 18, 0.75);
     color: var(--p-ice);
-    font-size: 0.66rem;
-    font-weight: 800;
-    flex-shrink: 0;
-  }
-
-  .phase-chip {
-    padding: 1px 6px;
-    border-radius: 999px;
-    border: 1px solid rgba(196, 181, 253, 0.35);
-    background: rgba(91, 33, 182, 0.28);
-    color: #ddd6fe;
-    font-size: 0.64rem;
+    font-size: 0.74rem;
     font-weight: 700;
-    text-transform: uppercase;
-    flex-shrink: 0;
   }
 
-  .rec-sub {
-    font-size: 0.72rem;
-    color: #9ec8e6;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .floating-bar {
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 6px;
+    border-radius: 14px;
+    border: 1px solid rgba(0, 229, 255, 0.34);
+    background: rgba(6, 23, 46, 0.94);
+    backdrop-filter: blur(10px);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
   }
 
-  .act-pill {
-    min-height: 38px;
-    padding: 6px 13px;
+  .fbar-focus {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 36px;
+    padding: 4px 8px;
     border-radius: 10px;
     border: 1px solid var(--p-cyan);
     background: rgba(0, 123, 255, 0.28);
     color: var(--p-text);
-    font-size: 0.76rem;
-    font-weight: 800;
+    font-size: 0.68rem;
+    font-weight: 700;
     white-space: nowrap;
-    flex-shrink: 0;
+    max-width: 120px;
+    overflow: hidden;
   }
 
-  .act-pill--ban {
-    border-color: rgba(251, 113, 133, 0.6);
-    background: rgba(159, 18, 57, 0.35);
-    color: #ffe4e6;
+  .fbar-focus span {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
-  .act-pill:disabled {
-    opacity: 0.45;
-    border-color: rgba(110, 168, 196, 0.26);
-    background: rgba(2, 7, 18, 0.5);
+  .fbar-btn {
+    flex: 1;
+    min-height: 38px;
+    padding: 5px 8px;
+    border-radius: 10px;
+    border: 1px solid rgba(0, 229, 255, 0.22);
+    background: rgba(2, 7, 18, 0.72);
+    color: var(--p-text);
+    font-size: 0.72rem;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  .fbar-btn.active {
+    border-color: var(--p-cyan);
+    background: rgba(0, 123, 255, 0.28);
+    color: var(--p-ice);
+  }
+
+  .fbar-btn:disabled {
+    opacity: 0.38;
     cursor: not-allowed;
+  }
+
+  .fbar-query {
+    font-size: 0.64rem;
+    color: var(--p-ice);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 48px;
+  }
+
+  /* Floating Modal Sheets (Board/Settings & AI Breakdown) */
+  .sheet-wrap {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    display: grid;
+    align-items: end;
+    justify-items: center;
+    padding: 12px;
+  }
+
+  .sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    border: none;
+    border-radius: 0;
+    background: rgba(2, 7, 18, 0.74);
+    padding: 0;
+  }
+
+  .sheet-panel {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    max-width: 460px;
+    max-height: 82vh;
+    overflow-y: auto;
+    border-radius: 18px;
+    border: 1px solid rgba(0, 229, 255, 0.34);
+    background: var(--p-navy);
+    padding: 14px;
+    display: grid;
+    gap: 11px;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.65);
+  }
+
+  .sheet-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .sheet-head strong {
+    display: block;
+    font-size: 0.96rem;
+    color: var(--p-text);
+  }
+
+  .sheet-head span {
+    font-size: 0.72rem;
+    color: var(--muted);
+  }
+
+  .sheet-hero-id {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .sheet-close {
+    min-width: 34px;
+    min-height: 34px;
+    border-radius: 9px;
+    border: 1px solid rgba(0, 229, 255, 0.24);
+    background: rgba(2, 7, 18, 0.6);
+    color: var(--p-text);
+    font-size: 0.85rem;
+  }
+
+  .sheet-engine-row {
+    display: grid;
+    gap: 5px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--p-ice);
+  }
+
+  .sheet-rosters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .sheet-roster-col {
+    border: 1px solid rgba(0, 229, 255, 0.2);
+    border-radius: 12px;
+    background: rgba(2, 7, 18, 0.56);
+    padding: 9px;
+    display: grid;
+    gap: 5px;
+    align-content: start;
+  }
+
+  .sheet-roster-col--enemy {
+    border-color: rgba(251, 113, 133, 0.28);
+  }
+
+  .sheet-roster-col strong {
+    font-size: 0.78rem;
+    color: var(--p-ice);
+  }
+
+  .sheet-roster-col--enemy strong {
+    color: #fda4af;
+  }
+
+  .sheet-roster-col small {
+    font-size: 0.66rem;
+    color: var(--muted);
+    line-height: 1.3;
+  }
+
+  .sheet-slot {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.72rem;
+  }
+
+  .sheet-slot span {
+    font-size: 0.62rem;
+    font-weight: 800;
+    color: var(--muted);
+    min-width: 28px;
+  }
+
+  .sheet-slot b {
+    color: var(--p-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .sheet-cover {
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--p-ice);
+  }
+
+  .sheet-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .sheet-links {
+    display: flex;
+    gap: 6px;
   }
 
   .signal-grid {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 5px;
+    gap: 6px;
   }
 
   .sig-box {
-    border: 1px solid rgba(0, 229, 255, 0.12);
+    border: 1px solid rgba(0, 229, 255, 0.14);
     border-radius: 8px;
-    background: rgba(2, 7, 18, 0.52);
-    padding: 5px 6px;
+    background: rgba(2, 7, 18, 0.58);
+    padding: 6px;
     display: grid;
     gap: 3px;
-    min-width: 0;
   }
 
   .sig-head {
     display: flex;
-    align-items: center;
     justify-content: space-between;
-    gap: 3px;
     font-size: 0.62rem;
     color: var(--muted);
   }
 
   .sig-head strong {
     color: var(--p-ice);
-    font-weight: 700;
   }
 
   .sig-bar {
     height: 3px;
     border-radius: 999px;
-    background: rgba(110, 168, 196, 0.18);
+    background: rgba(110, 168, 196, 0.2);
     overflow: hidden;
   }
 
@@ -2306,359 +2711,90 @@
     background: linear-gradient(90deg, var(--p-blue), var(--p-cyan));
   }
 
-  .rec-reason-toggle {
-    width: 100%;
-    border: none;
-    border-top: 1px solid rgba(0, 229, 255, 0.12);
-    background: transparent;
-    color: #b7d7f2;
-    padding: 7px 0 0;
-    font-size: 0.74rem;
-    text-align: left;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    border-radius: 0;
-  }
-
-  .rec-reason-toggle:focus {
-    box-shadow: none;
-  }
-
-  .chevron {
-    font-size: 0.62rem;
-    color: var(--muted);
-    flex-shrink: 0;
-  }
-
-  .rec-drawer {
-    border-top: 1px solid rgba(0, 229, 255, 0.16);
-    padding-top: 8px;
-    display: grid;
-    gap: 8px;
-  }
-
   .drawer-reasons {
     margin: 0;
     padding-left: 16px;
     display: grid;
-    gap: 3px;
-    font-size: 0.74rem;
+    gap: 4px;
+    font-size: 0.76rem;
     color: #d6eafc;
   }
 
-  .drawer-links {
-    display: flex;
-    justify-content: flex-end;
-    gap: 6px;
-  }
-
   .qlink {
-    min-height: 34px;
-    padding: 4px 10px;
-    border-radius: 8px;
+    min-height: 36px;
+    padding: 5px 10px;
+    border-radius: 9px;
     border: 1px solid rgba(0, 229, 255, 0.26);
     background: rgba(2, 7, 18, 0.66);
     color: #cfe6fb;
-    font-size: 0.72rem;
-    font-weight: 700;
-    display: inline-flex;
-    align-items: center;
-  }
-
-  /* Hero Pool */
-  .pool-controls {
-    display: grid;
-    gap: 8px;
-    margin-bottom: 10px;
-  }
-
-  .search-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .search-wrap {
-    position: relative;
-    flex: 1;
-    min-width: 0;
-  }
-
-  .search-input {
-    width: 100%;
-    min-height: 44px;
-    border: 1px solid rgba(0, 229, 255, 0.26);
-    border-radius: 12px;
-    background: var(--p-navy);
-    color: var(--p-text);
-    padding: 10px 36px 10px 13px;
-    font-size: 16px;
-    outline: none;
-  }
-
-  .search-input::placeholder {
-    color: var(--muted);
-  }
-
-  .search-input::-webkit-search-cancel-button {
-    display: none;
-  }
-
-  .search-clear {
-    position: absolute;
-    right: 6px;
-    top: 50%;
-    transform: translateY(-50%);
-    min-width: 34px;
-    min-height: 34px;
-    border: none;
-    background: transparent;
-    color: var(--muted);
-    padding: 4px;
-  }
-
-  .reset-btn {
-    min-height: 40px;
-    padding: 6px 12px;
-    border-radius: 10px;
-    border: 1px solid rgba(0, 229, 255, 0.32);
-    background: rgba(6, 23, 46, 0.9);
-    color: var(--p-ice);
     font-size: 0.74rem;
     font-weight: 700;
-    flex-shrink: 0;
-  }
-
-  .filter-strip {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .filter-strip::-webkit-scrollbar {
-    display: none;
-  }
-
-  .filter-chip {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+  }
+
+  .act-pill {
     min-height: 38px;
-    padding: 5px 10px;
+    padding: 6px 14px;
     border-radius: 10px;
-    border: 1px solid rgba(0, 229, 255, 0.18);
-    background: rgba(6, 23, 46, 0.76);
-    color: #c7def5;
-    font-size: 0.72rem;
-    font-weight: 600;
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  .filter-chip img {
-    width: 16px;
-    height: 16px;
-    object-fit: contain;
-  }
-
-  .filter-chip.selected {
-    border-color: var(--p-cyan);
+    border: 1px solid var(--p-cyan);
     background: rgba(0, 123, 255, 0.3);
     color: var(--p-text);
+    font-size: 0.78rem;
+    font-weight: 800;
   }
 
-  .filter-divider {
-    width: 1px;
-    height: 20px;
-    background: rgba(0, 229, 255, 0.24);
-    flex-shrink: 0;
+  .act-pill--ban {
+    border-color: rgba(251, 113, 133, 0.6);
+    background: rgba(159, 18, 57, 0.36);
+    color: #ffe4e6;
   }
 
-  .hero-grid {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 7px;
+  .hud-btn {
+    min-height: 38px;
+    padding: 6px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(0, 229, 255, 0.26);
+    background: rgba(2, 7, 18, 0.72);
+    color: var(--p-text);
+    font-size: 0.76rem;
+    font-weight: 700;
   }
 
-  .hero-card {
-    position: relative;
-    border: 1px solid rgba(0, 229, 255, 0.14);
-    background: rgba(6, 23, 46, 0.76);
-    border-radius: 11px;
-    padding: 7px 3px 6px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-    text-align: center;
-    min-height: 74px;
-  }
-
-  .hero-card.is-taken {
-    opacity: 0.38;
+  .hud-btn:disabled {
+    opacity: 0.4;
     cursor: not-allowed;
   }
 
-  .hero-tag {
-    position: absolute;
-    top: 2px;
-    right: 2px;
-    padding: 1px 4px;
-    border-radius: 5px;
-    background: rgba(2, 7, 18, 0.9);
-    color: var(--muted);
-    font-size: 0.5rem;
-    font-weight: 800;
-    z-index: 2;
+  .hud-btn--danger {
+    border-color: rgba(255, 130, 130, 0.34);
+    background: rgba(120, 32, 44, 0.42);
+    color: #ffd7da;
   }
 
-  .hero-name {
-    font-size: 0.62rem;
-    line-height: 1.15;
+  .engine-select {
+    min-height: 36px;
+    border-radius: 9px;
+    border: 1px solid rgba(0, 229, 255, 0.3);
+    background: var(--p-navy);
     color: var(--p-text);
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-
-  .pool-empty {
-    border: 1px dashed rgba(0, 229, 255, 0.24);
-    border-radius: 14px;
-    padding: 20px;
-    text-align: center;
-    color: var(--muted);
-    display: grid;
-    gap: 10px;
-    justify-items: center;
-  }
-
-  /* Board Column (Ally & Enemy) */
-  .board-col {
-    border: 1px solid rgba(0, 229, 255, 0.2);
-    border-radius: 16px;
-    background: rgba(6, 23, 46, 0.8);
-    padding: 12px;
-    display: grid;
-    gap: 10px;
-    align-content: start;
-  }
-
-  .board-col--enemy {
-    border-color: rgba(251, 113, 133, 0.28);
-  }
-
-  .board-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .board-head h3 {
-    font-size: 0.92rem;
-    color: var(--p-text);
-  }
-
-  .board-head span {
-    font-size: 0.72rem;
-    font-weight: 700;
-    color: var(--muted);
-  }
-
-  .board-slots {
-    display: grid;
-    gap: 6px;
-  }
-
-  .board-slot {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 44px;
-    padding: 6px 9px;
-    border-radius: 10px;
-    border: 1px solid rgba(0, 229, 255, 0.14);
-    background: rgba(2, 7, 18, 0.56);
-  }
-
-  .board-slot.target {
-    border-color: var(--p-cyan);
-    background: rgba(0, 71, 199, 0.2);
-  }
-
-  .board-col--enemy .board-slot.target {
-    border-color: #fb7185;
-    background: rgba(136, 19, 55, 0.24);
-  }
-
-  .slot-idx {
-    font-size: 0.66rem;
-    font-weight: 800;
-    color: var(--p-ice);
-    min-width: 44px;
-  }
-
-  .board-col--enemy .slot-idx {
-    color: #fda4af;
-  }
-
-  .slot-name {
-    font-size: 0.84rem;
-    font-weight: 700;
-    color: var(--p-text);
-  }
-
-  .slot-wait {
     font-size: 0.76rem;
-    color: var(--muted);
-  }
-
-  .board-bans {
-    display: grid;
-    gap: 6px;
-    padding-top: 6px;
-    border-top: 1px solid rgba(0, 229, 255, 0.14);
-  }
-
-  .board-bans small {
-    font-size: 0.7rem;
-    font-weight: 700;
-    color: var(--muted);
-  }
-
-  .ban-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 5px;
-  }
-
-  .ban-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 3px 8px 3px 4px;
-    border-radius: 999px;
-    border: 1px solid rgba(251, 113, 133, 0.3);
-    background: rgba(2, 7, 18, 0.66);
-    color: #fecdd3;
-    font-size: 0.7rem;
     font-weight: 600;
+    padding: 5px 8px;
   }
 
-  .ban-empty {
-    font-size: 0.74rem;
-    color: var(--muted);
+  .engine-select--full {
+    width: 100%;
+    min-height: 44px;
+    font-size: 0.84rem;
+    padding: 8px 12px;
   }
 
   /* Post-Draft Stage */
   .postdraft-stage {
     display: grid;
     gap: 14px;
+    padding-bottom: 24px;
   }
 
   .tuner-head {
@@ -2670,12 +2806,12 @@
   }
 
   .tuner-head h2 {
-    font-size: 1.1rem;
+    font-size: 1.08rem;
     color: var(--p-text);
   }
 
   .tuner-head p {
-    font-size: 0.78rem;
+    font-size: 0.76rem;
     color: var(--muted);
   }
 
@@ -2714,6 +2850,26 @@
     color: var(--p-text);
   }
 
+  .need-tag,
+  .ok-tag {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.66rem;
+    font-weight: 700;
+  }
+
+  .need-tag {
+    border: 1px solid rgba(251, 191, 36, 0.36);
+    background: rgba(120, 53, 15, 0.32);
+    color: #fde68a;
+  }
+
+  .ok-tag {
+    border: 1px solid rgba(74, 222, 128, 0.38);
+    background: rgba(6, 50, 25, 0.55);
+    color: #86efac;
+  }
+
   .lane-slot-list {
     display: grid;
     gap: 7px;
@@ -2724,8 +2880,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    min-height: 48px;
-    padding: 7px 10px;
+    min-height: 46px;
+    padding: 6px 10px;
     border-radius: 11px;
     border: 1px solid rgba(0, 229, 255, 0.16);
     background: rgba(2, 7, 18, 0.62);
@@ -2741,7 +2897,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    min-width: 78px;
+    min-width: 74px;
     font-size: 0.72rem;
     font-weight: 800;
     color: var(--p-ice);
@@ -2762,21 +2918,21 @@
   }
 
   .slot-hero strong {
-    font-size: 0.86rem;
+    font-size: 0.84rem;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .slot-empty {
-    font-size: 0.78rem;
+    font-size: 0.76rem;
     color: var(--muted);
     flex: 1;
     text-align: left;
   }
 
   .swap-cue {
-    font-size: 0.64rem;
+    font-size: 0.62rem;
     font-weight: 800;
     color: var(--muted);
   }
@@ -2788,7 +2944,7 @@
     border: 1px solid var(--p-cyan);
     background: linear-gradient(135deg, var(--p-blue), var(--p-royal));
     color: var(--p-text);
-    font-size: 0.92rem;
+    font-size: 0.9rem;
     font-weight: 800;
   }
 
@@ -2816,14 +2972,14 @@
   }
 
   .verdict-head h2 {
-    font-size: 1.15rem;
+    font-size: 1.12rem;
     color: var(--p-text);
   }
 
   .verdict-probs {
     display: flex;
     gap: 12px;
-    font-size: 0.88rem;
+    font-size: 0.86rem;
     font-weight: 800;
   }
 
@@ -2843,12 +2999,12 @@
   }
 
   .comp-box span {
-    font-size: 0.66rem;
+    font-size: 0.64rem;
     color: var(--muted);
   }
 
   .comp-box strong {
-    font-size: 0.8rem;
+    font-size: 0.78rem;
     color: var(--p-text);
   }
 
@@ -2868,12 +3024,12 @@
   }
 
   .verdict-team-box h3 {
-    font-size: 0.88rem;
+    font-size: 0.86rem;
     color: var(--p-text);
   }
 
   .verdict-lanes {
-    font-size: 0.74rem;
+    font-size: 0.72rem;
     color: var(--muted);
   }
 
@@ -2893,9 +3049,8 @@
     display: flex;
     align-items: center;
     gap: 5px;
-    font-size: 0.75rem;
+    font-size: 0.74rem;
     color: var(--p-text);
-    min-width: 0;
   }
 
   .pair-vs {
@@ -2903,13 +3058,13 @@
   }
 
   .pair-score {
-    font-size: 0.74rem;
+    font-size: 0.72rem;
     font-weight: 800;
     color: var(--p-ice);
   }
 
   .key-factors h3 {
-    font-size: 0.86rem;
+    font-size: 0.84rem;
     color: var(--p-ice);
     margin-bottom: 4px;
   }
@@ -2919,7 +3074,7 @@
     padding-left: 16px;
     display: grid;
     gap: 4px;
-    font-size: 0.78rem;
+    font-size: 0.76rem;
     color: #d6eafc;
   }
 
@@ -2929,127 +3084,223 @@
     border: 1px solid rgba(255, 130, 130, 0.35);
     background: rgba(120, 32, 44, 0.35);
     color: #ffc2c2;
-    font-size: 0.82rem;
+    font-size: 0.8rem;
   }
 
-  .back-to-top {
-    position: fixed;
-    right: 14px;
-    bottom: calc(70px + env(safe-area-inset-bottom));
-    z-index: 40;
-    min-height: 40px;
-    padding: 8px 13px;
-    border-radius: 999px;
-    border: 1px solid rgba(0, 229, 255, 0.45);
-    background: rgba(6, 23, 46, 0.95);
-    color: var(--p-ice);
-    font-size: 0.76rem;
-    font-weight: 700;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  @media (max-height: 700px) and (max-width: 1023px) {
+    .dm-cockpit {
+      gap: 3px;
+      padding-top: 4px;
+    }
+
+    .mobile-comp-bar {
+      padding: 4px 5px;
+    }
+
+    .mini-slot {
+      height: 26px;
+    }
+
+    .ai-chip-card {
+      padding: 5px;
+      gap: 3px;
+    }
+
+    .hero-grid {
+      gap: 3px;
+    }
+
+    .hero-card {
+      min-height: 46px;
+      padding: 3px 2px;
+    }
   }
 
-  /* Desktop 3-Column Broadcast Stage (>= 1024px) */
+  /* Desktop Single-Viewport Broadcast Cockpit (>= 1024px) */
   @media (min-width: 1024px) {
-    .dm-root {
-      gap: 18px;
-      padding-bottom: 24px;
-    }
-
-    .mobile-hud,
-    .back-to-top {
-      display: none;
-    }
-
-    .mobile-hidden {
-      display: grid;
-    }
-
     .setup-card {
-      max-width: 780px;
+      max-width: 720px;
       margin: 0 auto;
-      padding: 24px;
-    }
-
-    .mode-grid {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      padding: 22px;
     }
 
     .side-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
-    .desktop-hud {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      padding: 12px 16px;
-      border-radius: 16px;
-      border: 1px solid rgba(0, 229, 255, 0.24);
-      background: rgba(6, 23, 46, 0.86);
+    .dm-cockpit {
+      position: static;
+      height: calc(100vh - 48px);
+      border: 1px solid rgba(0, 229, 255, 0.22);
+      border-radius: 20px;
+      background: rgba(6, 23, 46, 0.56);
+      padding: 12px;
+      gap: 10px;
     }
 
-    .desktop-hud-left,
-    .desktop-hud-right {
-      display: flex;
-      align-items: center;
-      gap: 12px;
+    .mobile-comp-bar,
+    .floating-bar,
+    .floating-search-bar {
+      display: none;
     }
 
-    .desktop-wp {
+    .desktop-top-actions {
       display: flex;
       align-items: center;
       gap: 8px;
-      font-size: 0.78rem;
+    }
+
+    .cockpit-workspace {
+      display: grid;
+      grid-template-columns: 206px minmax(0, 1fr) 206px;
+      gap: 10px;
+    }
+
+    .side-roster {
+      display: grid;
+      gap: 8px;
+      align-content: start;
+      border: 1px solid rgba(0, 229, 255, 0.2);
+      border-radius: 14px;
+      background: rgba(2, 7, 18, 0.55);
+      padding: 10px;
+      height: 100%;
+      overflow-y: auto;
+    }
+
+    .side-roster--enemy {
+      border-color: rgba(251, 113, 133, 0.26);
+    }
+
+    .roster-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .roster-head h3 {
+      font-size: 0.86rem;
+      color: var(--p-text);
+    }
+
+    .roster-head span {
+      font-size: 0.7rem;
+      font-weight: 700;
+      color: var(--muted);
+    }
+
+    .roster-slots {
+      display: grid;
+      gap: 5px;
+    }
+
+    .roster-slot {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-height: 38px;
+      padding: 4px 7px;
+      border-radius: 9px;
+      border: 1px solid rgba(0, 229, 255, 0.14);
+      background: rgba(6, 23, 46, 0.72);
+    }
+
+    .roster-slot.target {
+      border-color: var(--p-cyan);
+      background: rgba(0, 71, 199, 0.24);
+    }
+
+    .side-roster--enemy .roster-slot.target {
+      border-color: #fb7185;
+      background: rgba(136, 19, 55, 0.24);
+    }
+
+    .roster-lane {
+      font-size: 0.62rem;
       font-weight: 800;
+      color: var(--p-ice);
+      min-width: 28px;
     }
 
-    .engine-select {
-      max-width: none;
-      font-size: 0.8rem;
-      padding: 6px 10px;
+    .side-roster--enemy .roster-lane {
+      color: #fda4af;
     }
 
-    .draft-stage {
-      grid-template-columns: 240px minmax(0, 1fr) 240px;
-      gap: 14px;
-      align-items: start;
+    .roster-name {
+      font-size: 0.76rem;
+      font-weight: 700;
+      color: var(--p-text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
-    .board-col {
-      position: sticky;
-      top: 18px;
+    .roster-wait {
+      font-size: 0.7rem;
+      color: var(--muted);
     }
 
-    .stage-panel {
-      border: 1px solid rgba(0, 229, 255, 0.18);
-      border-radius: 18px;
-      background: rgba(6, 23, 46, 0.62);
-      padding: 14px;
+    .roster-bans {
+      display: grid;
+      gap: 5px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(0, 229, 255, 0.14);
     }
 
-    .rec-feed {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+    .roster-bans small {
+      font-size: 0.66rem;
+      font-weight: 700;
+      color: var(--muted);
+    }
+
+    .roster-ban-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .ai-chip-card {
+      flex: 0 0 148px;
+    }
+
+    .desktop-search {
+      display: block;
+      width: 150px;
+      min-height: 30px;
+      padding: 4px 9px;
+      border-radius: 8px;
+      border: 1px solid rgba(0, 229, 255, 0.24);
+      background: var(--p-navy);
+      color: var(--p-text);
+      font-size: 0.74rem;
+      outline: none;
+    }
+
+    .pool-scroll {
+      padding-bottom: 6px;
     }
 
     .hero-grid {
-      grid-template-columns: repeat(auto-fill, minmax(66px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+      gap: 6px;
     }
 
-    .search-input {
-      font-size: 0.86rem;
-      min-height: 40px;
+    .hero-card {
+      min-height: 62px;
+      padding: 6px 4px;
+    }
+
+    .hero-name {
+      font-size: 0.62rem;
+    }
+
+    .sheet-wrap {
+      align-items: center;
     }
 
     .tuner-grid,
     .verdict-teams {
       grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .rec-card {
-      transition: none;
     }
   }
 </style>
