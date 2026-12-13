@@ -1,19 +1,33 @@
 <script lang="ts">
-  import { goto } from "$app/navigation";
-  import { navigating } from "$app/stores";
   import { browser } from "$app/environment";
   import { onMount } from "svelte";
-  import { Card, Chip, HeroAvatar } from "@mlbb/ui";
+  import { HeroAvatar, Skeleton } from "@mlbb/ui";
   import { LANES, ROLES, heroRoles, laneLabel, roleLabel, type HeroLite } from "$lib/options";
-  import { engine } from "$lib/stores/engine";
-  import { apiUrl } from "$lib/api";
-  import { isTournamentEngine, tournamentEngineConfig, tournamentEngineLabel, fetchStatsData } from "$lib/tournament-engines";
   import {
-    getHeroInsight, getDraftUsage, getInsightReason, getTopInsights,
-    type InsightLabel, type DraftUsageLabel
+    engine,
+    communityStatus,
+    m7Status,
+    mplIdStatus,
+    mplPhStatus,
+    msc2026Status,
+    mplIdS18Status,
+    mplPhS18Status,
+    type RecommendationEngine,
+    type TournamentEngineStatus
+  } from "$lib/stores/engine";
+  import {
+    TOURNAMENT_ENGINE_LIST,
+    tournamentEngineStatusTag,
+    fetchStatsData
+  } from "$lib/tournament-engines";
+  import {
+    getHeroInsight,
+    getDraftUsage,
+    getInsightReason,
+    type InsightKey,
+    type InsightLabel,
+    type DraftUsageLabel
   } from "$lib/hero-stats-insight";
-  import { computeInfotipLayout, type HeroInfotipData, type InfotipPlacement } from "$lib/infotip";
-  import HeroInfotip from "$lib/components/HeroInfotip.svelte";
 
   type StatRow = {
     mlid: number;
@@ -43,7 +57,7 @@
     lastUpdated: string | null;
   };
 
-  type SortKey = "win_rate" | "pick_rate" | "ban_rate" | "appearance";
+  type SortKey = "win_rate" | "pick_rate" | "ban_rate";
 
   export let data: {
     filters: {
@@ -60,62 +74,6 @@
     stats: StatsPayload;
     heroes: HeroLite[];
   };
-
-  let statsData: StatsPayload = data.stats;
-  let statsLoading = false;
-  let didMount = false;
-  let filterRole = data.filters.role;
-  let filterLane = data.filters.lane;
-  let filterSort = data.filters.sort;
-  let filterOrder = data.filters.order;
-
-  onMount(() => {
-    didMount = true;
-  });
-
-  $: if (!isTournamentEngine($engine)) {
-    filterLane = data.filters.lane;
-    filterSort = data.filters.sort;
-    filterOrder = data.filters.order;
-  }
-
-  async function refetchStatsForEngine(eng: string) {
-    statsLoading = true;
-    try {
-      const payload = await fetchStatsData(eng);
-      if (!payload) throw new Error("Failed to load stats data.");
-      const heroLookup = new Map(data.heroes.map((h) => [h.mlid, h]));
-      const enriched: StatRow[] = payload.items.map((item) => {
-        const mlid = Number(item.mlid);
-        const hero = heroLookup.get(mlid);
-        return {
-          mlid,
-          name: hero?.name ?? String(mlid),
-          imageKey: hero?.imageKey ?? "",
-          rolePrimary: hero?.rolePrimary ?? "",
-          roleSecondary: hero?.roleSecondary ?? null,
-          lanes: hero?.lanes ?? [],
-          specialities: hero?.specialities ?? [],
-          winRate: Number(item.winRate ?? 0),
-          pickRate: Number(item.pickRate ?? 0),
-          banRate: Number(item.banRate ?? 0),
-          appearance: Number(item.matchCount ?? item.picks ?? 0) + Number(item.bans ?? 0)
-        };
-      });
-      statsData = {
-        items: enriched,
-        page: 1,
-        limit: enriched.length,
-        total: enriched.length,
-        lastUpdated: null
-      };
-    } catch (_err) {
-    } finally {
-      statsLoading = false;
-    }
-  }
-
-  $: if (browser && didMount) void refetchStatsForEngine($engine);
 
   const ROLE_ICON_PATHS: Record<string, string> = {
     tank: "/filters/tank.webp",
@@ -134,759 +92,1027 @@
     jungle: "/filters/jungle.webp"
   };
 
-  let rows: StatRow[] = [];
-  let enrichedRows: EnrichedRow[] = [];
-  let totalPages = 1;
-  let startIndex = 0;
-  let isUpdating = false;
-  const isCompact = true;
+  const INSIGHT_ORDER: InsightKey[] = [
+    "hidden_op",
+    "meta_priority",
+    "safe_pick",
+    "risky_meta",
+    "niche_pick",
+    "avoid"
+  ];
 
-  // ── Infotip state ───────────────────────────────────────────────────────────
-  let infotipData: HeroInfotipData | null = null;
-  let infotipPos = { top: 0, left: 0 };
-  let infotipPlacement: InfotipPlacement = { vertical: "bottom", horizontal: "center" };
-  let infotipTimer: ReturnType<typeof setTimeout> | null = null;
+  const SORT_OPTIONS: Array<{ key: SortKey; label: string }> = [
+    { key: "win_rate", label: "WR" },
+    { key: "pick_rate", label: "Pick" },
+    { key: "ban_rate", label: "Ban" }
+  ];
 
-  function openInfotip(row: EnrichedRow, el: Element) {
-    if (infotipTimer) clearTimeout(infotipTimer);
-    const { placement, position } = computeInfotipLayout(el, 272, 220);
-    infotipData = {
-      id:             row.mlid,
-      name:           row.name,
-      imageKey:       row.imageKey,
-      roleLabel:      roleLabel(row.rolePrimary),
-      laneLabel:      row.lanes.map(laneLabel).join(", "),
-      winRate:        row.winRate,
-      pickRate:       row.pickRate,
-      banRate:        row.banRate,
-      insightLabel:   row.insight.label,
-      insightEmoji:   row.insight.emoji,
-      insightKey:     row.insight.key,
-      draftUsage:     row.usage.label,
-      draftUsageKey:  row.usage.key,
-      insightReason:  row.reason,
-      ctaLinks: [
-        { label: "Tier",    href: `/hero-tier` },
-        { label: "Counter", href: `/counter-pick` },
-        { label: "Draft",   href: `/draft-master`, accent: true },
-      ],
+  function toPercent(value: unknown, eng: string): number {
+    const num = Number(value ?? 0);
+    if (!Number.isFinite(num)) return 0;
+    if (eng === "community") {
+      return Math.max(0, Math.min(100, num <= 1 ? num * 100 : num));
+    }
+    return Math.max(0, Math.min(100, num));
+  }
+
+  function normalizeSsrRows(items: StatRow[]): StatRow[] {
+    return (items ?? []).map((row) => ({
+      ...row,
+      winRate: toPercent(row.winRate, "legacy"),
+      pickRate: toPercent(row.pickRate, "legacy"),
+      banRate: toPercent(row.banRate, "legacy"),
+      appearance: typeof row.appearance === "number" && Number.isFinite(row.appearance) ? row.appearance : null
+    }));
+  }
+
+  let statsItems: StatRow[] = normalizeSsrRows(data.stats?.items ?? []);
+  let statsLoading = false;
+  let fetchError = "";
+  let didMount = false;
+  let filterRole = data.filters.role;
+  let filterLane = data.filters.lane;
+  let filterInsight: "" | InsightKey = "";
+  let filterSort: SortKey =
+    data.filters.sort === "pick_rate" || data.filters.sort === "ban_rate"
+      ? data.filters.sort
+      : "win_rate";
+  let filterOrder: "desc" | "asc" = data.filters.order === "asc" ? "asc" : "desc";
+  let searchQuery = data.filters.search ?? "";
+  let expandedMlid: number | null = null;
+  let showBackToTop = false;
+  let activeAbortController: AbortController | null = null;
+  let lastFetchedEngine: RecommendationEngine | null = null;
+
+  const heroLookup = new Map(data.heroes.map((h) => [h.mlid, h]));
+
+  onMount(() => {
+    didMount = true;
+    const onScroll = () => {
+      showBackToTop = window.scrollY > 420;
     };
-    infotipPos = position;
-    infotipPlacement = placement;
-  }
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      activeAbortController?.abort();
+    };
+  });
 
-  function queueInfotipClose() {
-    infotipTimer = setTimeout(() => { infotipData = null; }, 140);
-  }
+  $: statusMap = {
+    community: $communityStatus,
+    m7: $m7Status,
+    mpl_id: $mplIdStatus,
+    mpl_ph: $mplPhStatus,
+    msc_2026: $msc2026Status,
+    mpl_id_s18: $mplIdS18Status,
+    mpl_ph_s18: $mplPhS18Status
+  } satisfies Record<RecommendationEngine, TournamentEngineStatus>;
 
-  function cancelInfotipClose() {
-    if (infotipTimer) clearTimeout(infotipTimer);
-  }
+  $: engineChoices = TOURNAMENT_ENGINE_LIST.map((cfg) => {
+    const status = statusMap[cfg.id];
+    const selectable =
+      cfg.id === "community" ||
+      status.state === "available" ||
+      status.state === "limited";
+    const tag = cfg.id === "community" ? "Live" : tournamentEngineStatusTag(status);
+    return {
+      id: cfg.id,
+      shortLabel: cfg.shortLabel,
+      label: `${cfg.shortLabel} · ${tag}`,
+      selectable
+    };
+  });
 
-  function applyClientFilters(items: StatRow[], role: string, lane: string, sort: string, order: string): StatRow[] {
-    let result = items;
-    if (role) result = result.filter((r) => r.rolePrimary === role || r.roleSecondary === role);
-    if (lane) result = result.filter((r) => r.lanes.includes(lane));
-    const dir = order === "asc" ? 1 : -1;
-    return [...result].sort((a, b) => {
-      if (sort === "win_rate") return dir * (a.winRate - b.winRate);
-      if (sort === "pick_rate") return dir * (a.pickRate - b.pickRate);
-      if (sort === "ban_rate") return dir * (a.banRate - b.banRate);
-      return dir * ((a.appearance ?? 0) - (b.appearance ?? 0));
-    });
-  }
+  async function refetchStatsForEngine(eng: RecommendationEngine) {
+    activeAbortController?.abort();
+    const controller = new AbortController();
+    activeAbortController = controller;
+    statsLoading = true;
+    fetchError = "";
 
-  $: rows = applyClientFilters(statsData?.items ?? [], filterRole, filterLane, filterSort, filterOrder);
-  $: enrichedRows = rows.map((row) => ({
-    ...row,
-    insight: getHeroInsight(row),
-    usage:   getDraftUsage(row),
-    reason:  getInsightReason(row),
-  })) satisfies EnrichedRow[];
-  $: summary = getTopInsights(rows);
-  $: totalPages = Math.max(1, Math.ceil((statsData?.total ?? 0) / (statsData?.limit ?? 1)));
-  $: startIndex = ((statsData?.page ?? 1) - 1) * (statsData?.limit ?? 1);
-  $: isUpdating = Boolean($navigating?.to?.url.pathname === "/hero-statistics") || statsLoading;
+    try {
+      const payload = await fetchStatsData(eng, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!payload?.items) throw new Error("Failed to load stats data.");
 
-  function setFilter(patch: Record<string, string>, resetPage = true) {
-    if ("role" in patch) filterRole = patch.role ?? "";
-    if ("lane" in patch) filterLane = patch.lane ?? "";
-    if ("sort" in patch) filterSort = patch.sort ?? filterSort;
-    if ("order" in patch) filterOrder = patch.order ?? filterOrder;
+      statsItems = payload.items.map((item) => {
+        const mlid = Number(item.mlid);
+        const hero = heroLookup.get(mlid);
+        const matchCount = Number(item.matchCount ?? 0);
+        const picks = Number(item.picks ?? 0);
+        const bans = Number(item.bans ?? 0);
+        const appearance = matchCount > 0 ? matchCount : picks + bans > 0 ? picks + bans : null;
 
-    const isPageOnly = Object.keys(patch).every((k) => k === "page");
-    if (!isTournamentEngine($engine) || isPageOnly) {
-      const params = new URLSearchParams(window.location.search);
-      for (const [key, value] of Object.entries(patch)) {
-        if (!value) params.delete(key);
-        else params.set(key, value);
+        return {
+          mlid,
+          name: hero?.name ?? String(mlid),
+          imageKey: hero?.imageKey ?? "",
+          rolePrimary: hero?.rolePrimary ?? "",
+          roleSecondary: hero?.roleSecondary ?? null,
+          lanes: hero?.lanes ?? [],
+          specialities: hero?.specialities ?? [],
+          winRate: toPercent(item.winRate, eng),
+          pickRate: toPercent(item.pickRate, eng),
+          banRate: toPercent(item.banRate, eng),
+          appearance
+        };
+      });
+      expandedMlid = null;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      fetchError = "Could not refresh statistics for the selected engine.";
+    } finally {
+      if (activeAbortController === controller) {
+        activeAbortController = null;
+        statsLoading = false;
       }
-      if (resetPage && !isPageOnly) params.set("page", "1");
-      void goto(`/hero-statistics?${params.toString()}`, { keepFocus: true, noScroll: true });
     }
   }
 
-  function pageShift(delta: number) {
-    const current = statsData?.page ?? 1;
-    const next = Math.min(totalPages, Math.max(1, current + delta));
-    setFilter({ page: String(next) }, false);
+  $: if (browser && didMount && $engine !== lastFetchedEngine) {
+    lastFetchedEngine = $engine;
+    void refetchStatsForEngine($engine);
   }
 
-  function setSort(sort: SortKey) {
-    const nextOrder = filterSort === sort && filterOrder === "desc" ? "asc" : "desc";
-    setFilter({ sort, order: nextOrder });
-  }
+  $: queryNormalized = searchQuery.trim().toLowerCase();
+  $: hasActiveFilter = Boolean(filterRole || filterLane || filterInsight || queryNormalized);
 
-  function sortArrow(sort: SortKey) {
-    if (filterSort === sort) return filterOrder === "desc" ? "▾" : "▴";
-    return "▾";
+  $: allEnriched = statsItems.map((row) => ({
+    ...row,
+    insight: getHeroInsight(row),
+    usage: getDraftUsage(row),
+    reason: getInsightReason(row)
+  })) satisfies EnrichedRow[];
+
+  $: baseFiltered = allEnriched.filter((row) => {
+    if (filterRole) {
+      const roles = heroRoles({
+        mlid: row.mlid,
+        name: row.name,
+        rolePrimary: row.rolePrimary,
+        roleSecondary: row.roleSecondary,
+        lanes: row.lanes,
+        specialities: row.specialities,
+        imageKey: row.imageKey
+      });
+      if (!roles.includes(filterRole)) return false;
+    }
+    if (filterLane && !row.lanes.includes(filterLane)) return false;
+    if (queryNormalized && !row.name.toLowerCase().includes(queryNormalized)) return false;
+    return true;
+  });
+
+  $: insightOptions = INSIGHT_ORDER.map((key) => {
+    const matches = baseFiltered.filter((row) => row.insight.key === key);
+    if (matches.length === 0) return null;
+    return {
+      ...matches[0].insight,
+      count: matches.length
+    };
+  }).filter((entry): entry is InsightLabel & { count: number } => Boolean(entry));
+
+  $: visibleRows = (() => {
+    const filtered = filterInsight
+      ? baseFiltered.filter((row) => row.insight.key === filterInsight)
+      : baseFiltered;
+    const dir = filterOrder === "asc" ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      if (filterSort === "pick_rate") return dir * (a.pickRate - b.pickRate);
+      if (filterSort === "ban_rate") return dir * (a.banRate - b.banRate);
+      return dir * (a.winRate - b.winRate);
+    });
+  })();
+
+  function syncUrlFilters() {
+    if (!browser) return;
+    const next = new URLSearchParams(window.location.search);
+    if (filterRole) next.set("role", filterRole);
+    else next.delete("role");
+    if (filterLane) next.set("lane", filterLane);
+    else next.delete("lane");
+    next.set("sort", filterSort);
+    next.set("order", filterOrder);
+    const qs = next.toString();
+    window.history.replaceState(null, "", qs ? `/hero-statistics?${qs}` : "/hero-statistics");
   }
 
   function toggleRole(role: string) {
-    setFilter({ role: filterRole === role ? "" : role });
+    filterRole = filterRole === role ? "" : role;
+    syncUrlFilters();
   }
 
   function toggleLane(lane: string) {
-    setFilter({ lane: filterLane === lane ? "" : lane });
+    filterLane = filterLane === lane ? "" : lane;
+    syncUrlFilters();
+  }
+
+  function toggleInsight(key: "" | InsightKey) {
+    filterInsight = filterInsight === key ? "" : key;
+  }
+
+  function setSort(sort: SortKey) {
+    if (filterSort === sort) {
+      filterOrder = filterOrder === "desc" ? "asc" : "desc";
+    } else {
+      filterSort = sort;
+      filterOrder = "desc";
+    }
+    syncUrlFilters();
+  }
+
+  function resetAllFilters() {
+    filterRole = "";
+    filterLane = "";
+    filterInsight = "";
+    searchQuery = "";
+    syncUrlFilters();
+  }
+
+  function toggleCardExpand(mlid: number) {
+    expandedMlid = expandedMlid === mlid ? null : mlid;
+  }
+
+  function handleEngineSelect(event: Event) {
+    const next = (event.currentTarget as HTMLSelectElement).value as RecommendationEngine;
+    const option = engineChoices.find((item) => item.id === next);
+    if (!option?.selectable || next === $engine) return;
+    engine.set(next);
+  }
+
+  function scrollToTop() {
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function metricHint(type: "win" | "pick" | "ban", value: number) {
     if (type === "win") return value >= 53 ? "High" : value >= 49 ? "Stable" : "Low";
     if (type === "pick") return value >= 9 ? "Popular" : value >= 3 ? "Steady" : "Rare";
-    return value >= 8 ? "Most Banned" : value >= 3 ? "Often Banned" : "Low Ban";
-  }
-
-  function roleBadges(row: StatRow) {
-    return heroRoles({
-      mlid: row.mlid,
-      name: row.name,
-      rolePrimary: row.rolePrimary,
-      roleSecondary: row.roleSecondary,
-      lanes: row.lanes,
-      specialities: row.specialities,
-      imageKey: row.imageKey
-    });
+    return value >= 8 ? "High Ban" : value >= 3 ? "Moderate" : "Low Ban";
   }
 </script>
 
 <section class="stats-root">
-  <header class="stats-head">
-    <h1 class="page-title stats-title">Draft Arena Stats</h1>
-  </header>
+  <!-- Mobile Sticky Command Dock (< 1024px) -->
+  <div class="mobile-dock">
+    <div class="dock-search-row">
+      <div class="search-wrap">
+        <input
+          class="search-input"
+          type="search"
+          placeholder="Search hero…"
+          bind:value={searchQuery}
+          autocomplete="off"
+          spellcheck="false"
+        />
+        {#if searchQuery}
+          <button
+            type="button"
+            class="search-clear"
+            on:click={() => (searchQuery = "")}
+            aria-label="Clear search"
+          >
+            ✕
+          </button>
+        {/if}
+      </div>
 
-  <div class="filter-panels">
-    <Card title="Filter by Role">
-      <div class="choice-grid role-grid">
+      <label class="engine-select-wrap">
+        <span class="sr-only">Data engine</span>
+        <select class="engine-select" value={$engine} on:change={handleEngineSelect}>
+          {#each engineChoices as choice}
+            <option value={choice.id} disabled={!choice.selectable}>
+              {choice.label}
+            </option>
+          {/each}
+        </select>
+      </label>
+    </div>
+
+    <div class="dock-sort-insight-row">
+      <div class="sort-insight-strip" role="group" aria-label="Sort and filter by insight">
+        {#each SORT_OPTIONS as opt}
+          <button
+            type="button"
+            class="sort-chip"
+            class:active={filterSort === opt.key}
+            on:click={() => setSort(opt.key)}
+          >
+            <span>{opt.label}</span>
+            <span class="sort-dir">{filterSort === opt.key ? (filterOrder === "desc" ? "↓" : "↑") : "↓"}</span>
+          </button>
+        {/each}
+
+        <span class="filter-divider" aria-hidden="true"></span>
+
+        <button
+          type="button"
+          class="insight-pill"
+          class:active={filterInsight === ""}
+          on:click={() => (filterInsight = "")}
+        >
+          All <span>{baseFiltered.length}</span>
+        </button>
+
+        {#each insightOptions as opt (opt.key)}
+          <button
+            type="button"
+            class="insight-pill {opt.cssClass}"
+            class:active={filterInsight === opt.key}
+            on:click={() => toggleInsight(opt.key)}
+          >
+            <img src={opt.emoji} alt="" class="ins-icon" loading="lazy" />
+            <span>{opt.label}</span>
+            <span class="ins-count">{opt.count}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+
+    <div class="filter-row">
+      <div class="filter-strip" aria-label="Filter by lane and role">
+        {#each LANES as lane}
+          <button
+            type="button"
+            class="filter-chip"
+            class:selected={filterLane === lane}
+            on:click={() => toggleLane(lane)}
+            aria-pressed={filterLane === lane}
+          >
+            <img src={LANE_ICON_PATHS[lane]} alt="" loading="lazy" />
+            <span>{lane.toUpperCase()}</span>
+          </button>
+        {/each}
+        <span class="filter-divider" aria-hidden="true"></span>
         {#each ROLES as role}
-          <button type="button" class:selected={filterRole === role} on:click={() => toggleRole(role)}>
-            <img src={ROLE_ICON_PATHS[role]} alt={roleLabel(role)} class="filter-icon" loading="lazy" />
+          <button
+            type="button"
+            class="filter-chip"
+            class:selected={filterRole === role}
+            on:click={() => toggleRole(role)}
+            aria-pressed={filterRole === role}
+          >
+            <img src={ROLE_ICON_PATHS[role]} alt="" loading="lazy" />
             <span>{roleLabel(role)}</span>
           </button>
         {/each}
       </div>
-    </Card>
 
-    <Card title="Filter by Lane">
-      <div class="choice-grid lane-grid">
-        {#each LANES as lane}
-          <button type="button" class:selected={filterLane === lane} on:click={() => toggleLane(lane)}>
-            <img src={LANE_ICON_PATHS[lane]} alt={laneLabel(lane)} class="filter-icon" loading="lazy" />
-            <span>{laneLabel(lane)}</span>
+      {#if hasActiveFilter}
+        <button type="button" class="reset-btn" on:click={resetAllFilters}>
+          Reset
+        </button>
+      {/if}
+    </div>
+  </div>
+
+  <!-- Desktop Header & Controls (>= 1024px) -->
+  <header class="desktop-head">
+    <div class="desktop-title-row">
+      <div>
+        <h1 class="page-title stats-title">Draft Arena Stats</h1>
+        <p class="head-sub">Win rate, pick rate, and ban pressure decoded into actionable draft insights.</p>
+      </div>
+      <div class="desktop-actions">
+        <div class="search-wrap desktop-search-wrap">
+          <input
+            class="search-input"
+            type="search"
+            placeholder="Search hero…"
+            bind:value={searchQuery}
+            autocomplete="off"
+            spellcheck="false"
+          />
+          {#if searchQuery}
+            <button
+              type="button"
+              class="search-clear"
+              on:click={() => (searchQuery = "")}
+              aria-label="Clear search"
+            >
+              ✕
+            </button>
+          {/if}
+        </div>
+
+        <label class="engine-select-wrap">
+          <span class="sr-only">Data engine</span>
+          <select class="engine-select" value={$engine} on:change={handleEngineSelect}>
+            {#each engineChoices as choice}
+              <option value={choice.id} disabled={!choice.selectable}>
+                {choice.label}
+              </option>
+            {/each}
+          </select>
+        </label>
+
+        {#if hasActiveFilter}
+          <button type="button" class="reset-btn" on:click={resetAllFilters}>
+            Reset
+          </button>
+        {/if}
+      </div>
+    </div>
+
+    <div class="desktop-filter-bars">
+      <div class="sort-insight-strip" role="group" aria-label="Sort and filter by insight">
+        {#each SORT_OPTIONS as opt}
+          <button
+            type="button"
+            class="sort-chip"
+            class:active={filterSort === opt.key}
+            on:click={() => setSort(opt.key)}
+          >
+            <span>{opt.label}</span>
+            <span class="sort-dir">{filterSort === opt.key ? (filterOrder === "desc" ? "↓" : "↑") : "↓"}</span>
+          </button>
+        {/each}
+
+        <span class="filter-divider" aria-hidden="true"></span>
+
+        <button
+          type="button"
+          class="insight-pill"
+          class:active={filterInsight === ""}
+          on:click={() => (filterInsight = "")}
+        >
+          All <span>{baseFiltered.length}</span>
+        </button>
+
+        {#each insightOptions as opt (opt.key)}
+          <button
+            type="button"
+            class="insight-pill {opt.cssClass}"
+            class:active={filterInsight === opt.key}
+            on:click={() => toggleInsight(opt.key)}
+          >
+            <img src={opt.emoji} alt="" class="ins-icon" loading="lazy" />
+            <span>{opt.label}</span>
+            <span class="ins-count">{opt.count}</span>
           </button>
         {/each}
       </div>
-    </Card>
-  </div>
 
-  <!-- ── Insight Summary Panel ──────────────────────────────────────────── -->
-  {#if rows.length > 0}
-    {@const sg = [
-      { title: "Hidden OP",     heroes: summary.hiddenOp,     cls: "ins-hidden-op"     },
-      { title: "Safe Picks",    heroes: summary.safePicks,    cls: "ins-safe-pick"     },
-      { title: "Risky Meta",    heroes: summary.riskyMeta,    cls: "ins-risky-meta"    },
-      { title: "Meta Priority", heroes: summary.metaPriority, cls: "ins-meta-priority" },
-      { title: "Niche Picks",   heroes: summary.nichePicks,   cls: "ins-niche-pick"    },
-    ]}
-    <div class="insight-summary">
-      {#each sg as group}
-        {#if group.heroes.length > 0}
-          <div class="summary-group">
-            <div class="summary-label {group.cls}">{group.title}</div>
-            <div class="summary-heroes">
-              {#each group.heroes as hero}
-                <div class="summary-pill">
-                  <HeroAvatar name={hero.name} imageKey={hero.imageKey} size={18} />
-                  <span>{hero.name}</span>
+      <div class="filter-strip" aria-label="Filter by lane and role">
+        {#each LANES as lane}
+          <button
+            type="button"
+            class="filter-chip"
+            class:selected={filterLane === lane}
+            on:click={() => toggleLane(lane)}
+            aria-pressed={filterLane === lane}
+          >
+            <img src={LANE_ICON_PATHS[lane]} alt="" loading="lazy" />
+            <span>{laneLabel(lane)}</span>
+          </button>
+        {/each}
+        <span class="filter-divider" aria-hidden="true"></span>
+        {#each ROLES as role}
+          <button
+            type="button"
+            class="filter-chip"
+            class:selected={filterRole === role}
+            on:click={() => toggleRole(role)}
+            aria-pressed={filterRole === role}
+          >
+            <img src={ROLE_ICON_PATHS[role]} alt="" loading="lazy" />
+            <span>{roleLabel(role)}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </header>
+
+  {#if fetchError}
+    <p class="error-banner" role="alert">{fetchError}</p>
+  {/if}
+
+  {#if statsLoading}
+    <div class="skeleton-stack">
+      <Skeleton height="124px" />
+      <Skeleton height="124px" />
+      <Skeleton height="124px" />
+      <Skeleton height="124px" />
+    </div>
+  {:else if visibleRows.length === 0}
+    <div class="empty-state">
+      <p>No hero statistics match the active filters.</p>
+      <button type="button" class="empty-reset-btn" on:click={resetAllFilters}>
+        Reset all filters
+      </button>
+    </div>
+  {:else}
+    <div class="stats-feed">
+      {#each visibleRows as row, index (row.mlid)}
+        {@const isExpanded = expandedMlid === row.mlid}
+        {@const isTopThree = index < 3}
+        <article class="stat-card" class:expanded={isExpanded}>
+          <button
+            type="button"
+            class="stat-card-trigger"
+            aria-expanded={isExpanded}
+            on:click={() => toggleCardExpand(row.mlid)}
+          >
+            <div class="card-main">
+              <div class="card-identity">
+                <span class="rank-badge" class:rank-top={isTopThree}>#{index + 1}</span>
+                <div class="avatar-wrap">
+                  <HeroAvatar name={row.name} imageKey={row.imageKey} size={48} />
+                  {#if row.rolePrimary && ROLE_ICON_PATHS[row.rolePrimary]}
+                    <span class="role-dot" title={roleLabel(row.rolePrimary)}>
+                      <img src={ROLE_ICON_PATHS[row.rolePrimary]} alt="" />
+                    </span>
+                  {/if}
                 </div>
-              {/each}
+                <div class="hero-meta">
+                  <strong>{row.name}</strong>
+                  <p class="hero-sub">
+                    {roleLabel(row.rolePrimary)}{#if row.roleSecondary}/{roleLabel(row.roleSecondary)}{/if}
+                    · {row.lanes.map((lane) => lane.toUpperCase()).join(" / ") || "FLEX"}
+                  </p>
+                </div>
+              </div>
+
+              <span class="ins-badge {row.insight.cssClass}">
+                <img src={row.insight.emoji} alt="" class="ins-icon" loading="lazy" />
+                <span>{row.insight.label}</span>
+              </span>
             </div>
-          </div>
-        {/if}
+
+            <div class="metric-grid">
+              <div class="metric-box" class:active-sort={filterSort === "win_rate"}>
+                <div class="metric-head">
+                  <span class="metric-label">Win Rate</span>
+                  <span class="metric-status">{metricHint("win", row.winRate)}</span>
+                </div>
+                <strong class="metric-val metric-win">{row.winRate.toFixed(1)}%</strong>
+                <div class="metric-bar" aria-hidden="true">
+                  <div class="metric-bar-fill fill-win" style={`width:${Math.min(100, row.winRate)}%`}></div>
+                </div>
+              </div>
+
+              <div class="metric-box" class:active-sort={filterSort === "pick_rate"}>
+                <div class="metric-head">
+                  <span class="metric-label">Pick Rate</span>
+                  <span class="metric-status">{metricHint("pick", row.pickRate)}</span>
+                </div>
+                <strong class="metric-val metric-pick">{row.pickRate.toFixed(1)}%</strong>
+                <div class="metric-bar" aria-hidden="true">
+                  <div class="metric-bar-fill fill-pick" style={`width:${Math.min(100, row.pickRate)}%`}></div>
+                </div>
+              </div>
+
+              <div class="metric-box" class:active-sort={filterSort === "ban_rate"}>
+                <div class="metric-head">
+                  <span class="metric-label">Ban Rate</span>
+                  <span class="metric-status">{metricHint("ban", row.banRate)}</span>
+                </div>
+                <strong class="metric-val metric-ban">{row.banRate.toFixed(1)}%</strong>
+                <div class="metric-bar" aria-hidden="true">
+                  <div class="metric-bar-fill fill-ban" style={`width:${Math.min(100, row.banRate)}%`}></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card-footer-strip">
+              <div class="footer-tags">
+                <span class="du-badge {row.usage.cssClass}">{row.usage.label}</span>
+                {#if row.appearance !== null && row.appearance > 0}
+                  <span class="sample-pill">{row.appearance} matches</span>
+                {/if}
+              </div>
+              <span class="chevron" aria-hidden="true">{isExpanded ? "▲" : "▼"}</span>
+            </div>
+          </button>
+
+          {#if isExpanded}
+            <div class="stat-drawer">
+              <p class="drawer-reason">{row.reason}</p>
+
+              {#if row.specialities && row.specialities.length > 0}
+                <div class="spec-tags">
+                  {#each row.specialities as spec}
+                    <span class="spec-tag">{spec}</span>
+                  {/each}
+                </div>
+              {/if}
+
+              <div class="drawer-actions">
+                <a class="drawer-link" href="/hero-tier">Arena Tier</a>
+                <a class="drawer-link" href={`/counter-pick?hero=${row.mlid}`}>Counter →</a>
+                <a class="drawer-link drawer-link--accent" href={`/draft-master?hero=${row.mlid}`}>Draft Room →</a>
+              </div>
+            </div>
+          {/if}
+        </article>
       {/each}
     </div>
   {/if}
 
-  <Card>
-    {#if rows.length === 0}
-      <div class="empty">Tidak ada data untuk kombinasi filter ini.</div>
-    {:else}
-      <div class="table-wrap" class:loading={isUpdating}>
-        <table class="stats-table">
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Hero Name</th>
-              <th>
-                <button class:active={filterSort === "win_rate"} class="th-sort" on:click={() => setSort("win_rate")}>
-                  Win Rate <span>{sortArrow("win_rate")}</span>
-                </button>
-              </th>
-              <th>
-                <button class:active={filterSort === "pick_rate"} class="th-sort" on:click={() => setSort("pick_rate")}>
-                  Pick Rate <span>{sortArrow("pick_rate")}</span>
-                </button>
-              </th>
-              <th>
-                <button class:active={filterSort === "ban_rate"} class="th-sort" on:click={() => setSort("ban_rate")}>
-                  Ban Rate <span>{sortArrow("ban_rate")}</span>
-                </button>
-              </th>
-              <th>Role</th>
-              <th>Lane</th>
-              <th>Speciality</th>
-              <th>Insight</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each enrichedRows as row, index}
-              <tr
-                class:tr-high-win={row.winRate >= 53}
-                class:tr-high-ban={row.banRate >= 8}
-              >
-                <td>{startIndex + index + 1}</td>
-                <td>
-                  <div class="hero-cell">
-                    <HeroAvatar name={row.name} imageKey={row.imageKey} size={isCompact ? 36 : 42} />
-                    <button
-                      type="button"
-                      class="hero-name-btn"
-                      aria-describedby={infotipData?.id === row.mlid ? "hero-infotip" : undefined}
-                      on:mouseenter={(e) => openInfotip(row, e.currentTarget)}
-                      on:mouseleave={queueInfotipClose}
-                      on:focus={(e) => openInfotip(row, e.currentTarget)}
-                      on:blur={queueInfotipClose}
-                    >{row.name}</button>
-                  </div>
-                </td>
-                <td>
-                  <div class="metric win">{row.winRate.toFixed(2)}%</div>
-                  <small>{metricHint("win", row.winRate)}</small>
-                </td>
-                <td>
-                  <div class="metric pick">{row.pickRate.toFixed(2)}%</div>
-                  <small>{metricHint("pick", row.pickRate)}</small>
-                </td>
-                <td>
-                  <div class="metric ban">{row.banRate.toFixed(2)}%</div>
-                  <small>{metricHint("ban", row.banRate)}</small>
-                </td>
-                <td>
-                  <div class="chip-list role-chips">
-                    {#each roleBadges(row) as role}
-                      <Chip label={roleLabel(role)} />
-                    {/each}
-                  </div>
-                </td>
-                <td>
-                  <div class="chip-list lane-chips">
-                    {#each row.lanes as lane}
-                      <Chip label={laneLabel(lane)} />
-                    {/each}
-                  </div>
-                </td>
-                <td>
-                  <div class="chip-list spec-chips">
-                    {#if (row.specialities?.length ?? 0) === 0}
-                      <span class="muted">-</span>
-                    {:else}
-                      {#each row.specialities ?? [] as speciality}
-                        <Chip label={speciality} />
-                      {/each}
-                    {/if}
-                  </div>
-                </td>
-                <td>
-                  <div class="insight-cell">
-                    <span class="ins-badge {row.insight.cssClass}">
-                      <img src={row.insight.emoji} alt="" class="ins-icon" loading="lazy" decoding="async" />
-                      <span>{row.insight.label}</span>
-                    </span>
-                    <span class="du-badge {row.usage.cssClass}">{row.usage.label}</span>
-                  </div>
-                </td>
-                <td>
-                  <div class="action-cell">
-                    <a href="/hero-tier" class="act-btn act-tier">Tier</a>
-                    <a href="/counter-pick?hero={row.mlid}" class="act-btn act-counter">Counter</a>
-                    <a href="/draft-master?hero={row.mlid}" class="act-btn act-draft">Draft</a>
-                  </div>
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-
-      <div class="footer">
-        <span>Navigasi halaman</span>
-        <div class="pager">
-          <button disabled={(statsData?.page ?? 1) <= 1} on:click={() => pageShift(-1)}>Previous</button>
-          <button disabled={(statsData?.page ?? 1) >= totalPages} on:click={() => pageShift(1)}>Next</button>
-        </div>
-      </div>
-    {/if}
-  </Card>
-
-  <!-- ── Stats Infotip ───────────────────────────────────────────────────── -->
-  {#if browser && infotipData}
-    <HeroInfotip
-      id="hero-infotip"
-      data={infotipData}
-      pos={infotipPos}
-      placement={infotipPlacement}
-      on:mouseenter={cancelInfotipClose}
-      on:mouseleave={queueInfotipClose}
-      on:close={() => { infotipData = null; }}
-    />
+  {#if showBackToTop}
+    <button type="button" class="back-to-top" on:click={scrollToTop} aria-label="Scroll back to top">
+      ↑ Top
+    </button>
   {/if}
 </section>
 
 <style>
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* Mobile-first doom-scroll layout: single window scroll, zero horizontal overflow */
   .stats-root {
-    border: 1px solid rgba(136, 184, 255, 0.15);
-    border-radius: 28px;
-    padding: clamp(14px, 2.2vw, 24px);
-    background: rgba(16, 29, 53, 0.62);
-    box-shadow: inset 0 1px 0 rgba(206, 230, 255, 0.04), 0 18px 44px rgba(0, 0, 0, 0.26);
-    backdrop-filter: blur(8px);
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    padding-bottom: 84px;
   }
 
-  .stats-head {
+  .desktop-head {
+    display: none;
+  }
+
+  .mobile-dock {
+    position: sticky;
+    top: 57px;
+    z-index: 30;
     display: grid;
-    gap: 9px;
-    margin-bottom: 16px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    width: 100%;
+    max-width: 100%;
+    padding: 8px 0 10px;
+    margin: 0 0 10px;
+    background: rgba(2, 7, 18, 0.94);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid rgba(0, 229, 255, 0.2);
   }
 
-  .stats-title {
-    margin-bottom: 0;
-    line-height: 1.04;
-    text-shadow: 0 0 16px rgba(72, 238, 255, 0.24);
-  }
-
-  .page-subtitle {
-    margin-bottom: 0;
-    max-width: 70ch;
-    color: #9db1cb;
-    line-height: 1.35;
-  }
-
-  .filter-panels {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-    gap: 16px;
-    margin-bottom: 20px;
-  }
-
-  .filter-panels :global(.card) {
-    border-radius: 22px;
-    padding: 16px;
-  }
-
-  .filter-panels :global(.card h3) {
-    margin-bottom: 14px;
-  }
-
-  .choice-grid {
-    display: grid;
-    gap: 11px;
-  }
-
-  .role-grid {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-  }
-
-  .lane-grid {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-  }
-
-  .choice-grid button {
-    border: 1px solid rgba(138, 180, 255, 0.15);
-    background: rgba(40, 53, 75, 0.9);
-    color: #d6e7ff;
-    border-radius: 13px;
-    padding: 8px 6px 7px;
+  .dock-search-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     min-width: 0;
+    width: 100%;
+  }
+
+  .search-wrap {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .search-input {
+    width: 100%;
+    min-height: 44px;
+    border: 1px solid rgba(0, 229, 255, 0.26);
+    border-radius: 12px;
+    background: var(--p-navy);
+    color: var(--p-text);
+    padding: 10px 36px 10px 13px;
+    font-size: 16px;
+    outline: none;
+  }
+
+  .search-input::placeholder {
+    color: var(--muted);
+  }
+
+  .search-input:focus {
+    border-color: var(--p-cyan);
+    box-shadow: 0 0 0 3px rgba(0, 229, 255, 0.14);
+  }
+
+  .search-input::-webkit-search-cancel-button {
+    display: none;
+  }
+
+  .search-clear {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    min-width: 34px;
+    min-height: 34px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 0.85rem;
+    padding: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .engine-select-wrap {
+    flex-shrink: 0;
+  }
+
+  .engine-select {
+    min-height: 44px;
+    max-width: 112px;
+    border-radius: 11px;
+    border: 1px solid rgba(0, 229, 255, 0.3);
+    background: var(--p-navy);
+    color: var(--p-text);
+    font-size: 0.74rem;
     font-weight: 600;
-    transition: all 180ms ease-out;
-    display: grid;
+    padding: 6px 8px;
+  }
+
+  .dock-sort-insight-row,
+  .filter-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .sort-insight-strip,
+  .filter-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    flex: 1;
+    min-width: 0;
+    scrollbar-width: none;
+  }
+
+  .sort-insight-strip::-webkit-scrollbar,
+  .filter-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  .sort-chip {
+    display: inline-flex;
+    align-items: center;
     gap: 4px;
-    justify-items: center;
-    min-height: 60px;
-    box-shadow: inset 0 1px 0 rgba(193, 220, 255, 0.08);
+    min-height: 36px;
+    padding: 5px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(0, 229, 255, 0.2);
+    background: rgba(6, 23, 46, 0.85);
+    color: var(--muted);
+    font-size: 0.74rem;
+    font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
-  .filter-icon {
-    width: 20px;
-    height: 20px;
+  .sort-chip.active {
+    border-color: var(--p-cyan);
+    background: rgba(0, 123, 255, 0.28);
+    color: var(--p-text);
+  }
+
+  .sort-dir {
+    color: var(--p-ice);
+  }
+
+  .insight-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 36px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(0, 229, 255, 0.2);
+    background: rgba(6, 23, 46, 0.8);
+    color: var(--muted);
+    font-size: 0.72rem;
+    font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .insight-pill.active {
+    border-color: var(--p-cyan);
+    box-shadow: inset 0 0 0 1px rgba(0, 229, 255, 0.35);
+    color: var(--p-text);
+  }
+
+  .ins-count {
+    opacity: 0.85;
+  }
+
+  .filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 38px;
+    padding: 5px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(0, 229, 255, 0.18);
+    background: rgba(6, 23, 46, 0.76);
+    color: #c7def5;
+    font-size: 0.72rem;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .filter-chip img {
+    width: 16px;
+    height: 16px;
     object-fit: contain;
-    opacity: 0.95;
   }
 
-  .choice-grid button span {
-    font-size: 0.64rem;
-    line-height: 1.1;
+  .filter-chip.selected {
+    border-color: var(--p-cyan);
+    background: rgba(0, 123, 255, 0.3);
+    color: var(--p-text);
+    box-shadow: inset 0 0 0 1px rgba(0, 229, 255, 0.3);
+  }
+
+  .filter-divider {
+    width: 1px;
+    height: 20px;
+    background: rgba(0, 229, 255, 0.24);
+    flex-shrink: 0;
+  }
+
+  .reset-btn {
+    min-height: 38px;
+    padding: 6px 11px;
+    border-radius: 10px;
+    border: 1px solid rgba(0, 229, 255, 0.32);
+    background: rgba(6, 23, 46, 0.9);
+    color: var(--p-ice);
+    font-size: 0.74rem;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  .error-banner {
+    margin: 0 0 12px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 130, 130, 0.35);
+    background: rgba(120, 32, 44, 0.35);
+    color: #ffc2c2;
+    font-size: 0.84rem;
+  }
+
+  .skeleton-stack {
+    display: grid;
+    gap: 10px;
+  }
+
+  .empty-state {
+    border: 1px dashed rgba(0, 229, 255, 0.24);
+    border-radius: 16px;
+    padding: 28px 16px;
+    color: #a9cbe8;
+    text-align: center;
+    display: grid;
+    gap: 12px;
+    justify-items: center;
+    font-weight: 600;
+  }
+
+  .empty-reset-btn {
+    min-height: 44px;
+    padding: 8px 16px;
+    border-radius: 11px;
+    border: 1px solid rgba(0, 229, 255, 0.4);
+    background: rgba(0, 123, 255, 0.25);
+    color: var(--p-text);
+    font-size: 0.82rem;
+    font-weight: 700;
+  }
+
+  .stats-feed {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .stat-card {
+    border: 1px solid rgba(0, 229, 255, 0.18);
+    border-radius: 16px;
+    background: rgba(6, 23, 46, 0.82);
+    overflow: hidden;
+    transition: border-color 160ms ease, background 160ms ease;
+  }
+
+  .stat-card.expanded {
+    border-color: rgba(90, 247, 255, 0.55);
+    background: rgba(6, 23, 46, 0.96);
+  }
+
+  .stat-card-trigger {
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: inherit;
+    padding: 12px;
+    text-align: left;
+    display: grid;
+    gap: 10px;
+    border-radius: 0;
+  }
+
+  .stat-card-trigger:focus {
+    box-shadow: none;
+  }
+
+  .card-main {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .card-identity {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .rank-badge {
+    font-size: 0.72rem;
+    font-weight: 800;
+    color: var(--muted);
+    min-width: 24px;
+    text-align: center;
+    flex-shrink: 0;
+  }
+
+  .rank-badge.rank-top {
+    color: var(--p-cyan);
+  }
+
+  .avatar-wrap {
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+  }
+
+  .role-dot {
+    position: absolute;
+    right: -3px;
+    bottom: -3px;
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    background: var(--p-bg);
+    border: 1px solid rgba(0, 229, 255, 0.45);
+    display: grid;
+    place-items: center;
+    padding: 2px;
+  }
+
+  .role-dot img {
+    width: 11px;
+    height: 11px;
+    object-fit: contain;
+  }
+
+  .hero-meta {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .hero-meta strong {
+    font-size: 0.98rem;
+    font-weight: 700;
+    color: var(--p-text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    text-align: center;
-    width: 100%;
   }
 
-  .choice-grid button.selected {
-    border-color: rgba(48, 221, 255, 0.42);
-    box-shadow: inset 0 0 0 1px rgba(48, 221, 255, 0.32), 0 0 0 2px rgba(48, 221, 255, 0.1);
-    background: rgba(42, 73, 116, 0.78);
-  }
-
-  .table-wrap {
-    border: 1px solid rgba(116, 165, 235, 0.18);
-    border-radius: 18px;
-    overflow-y: auto;
-    overflow-x: hidden;
-    max-height: min(68vh, 810px);
-    scroll-behavior: smooth;
-    overscroll-behavior: contain;
-    transition: opacity 180ms ease-out, filter 180ms ease-out;
-  }
-
-  .table-wrap.loading {
-    opacity: 0.8;
-    filter: saturate(0.86);
-  }
-
-  .stats-table {
-    width: 100%;
-    border-collapse: collapse;
-    min-width: 0;
-    table-layout: fixed;
-    background: rgba(7, 12, 23, 0.94);
-  }
-
-  .stats-table th:nth-child(1),
-  .stats-table td:nth-child(1) {
-    width: 3%;
-  }
-
-  .stats-table th:nth-child(2),
-  .stats-table td:nth-child(2) {
-    width: 14%;
-  }
-
-  .stats-table th:nth-child(3),
-  .stats-table td:nth-child(3),
-  .stats-table th:nth-child(4),
-  .stats-table td:nth-child(4),
-  .stats-table th:nth-child(5),
-  .stats-table td:nth-child(5) {
-    width: 9%;
-  }
-
-  .stats-table th:nth-child(6),
-  .stats-table td:nth-child(6),
-  .stats-table th:nth-child(7),
-  .stats-table td:nth-child(7),
-  .stats-table th:nth-child(8),
-  .stats-table td:nth-child(8) {
-    width: 9%;
-  }
-
-  .stats-table th:nth-child(9),
-  .stats-table td:nth-child(9) {
-    width: 17%;
-  }
-
-  .stats-table th:nth-child(10),
-  .stats-table td:nth-child(10) {
-    width: 13%;
-  }
-
-  th,
-  td {
-    padding: 8px 10px;
-    border-bottom: 1px solid rgba(132, 180, 255, 0.11);
-    text-align: left;
-    vertical-align: middle;
-  }
-
-  th {
-    position: sticky;
-    top: 0;
-    z-index: 1;
-    color: #bfd1ea;
-    font-size: 0.8rem;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    background: rgba(23, 29, 44, 0.96);
+  .hero-sub {
+    font-size: 0.74rem;
+    color: #9ec8e6;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
-  .th-sort {
-    background: transparent;
-    border: 0;
-    padding: 0;
-    color: inherit;
-    text-transform: inherit;
-    letter-spacing: inherit;
-    font-size: inherit;
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    font-weight: 700;
-  }
-
-  .th-sort span {
-    color: #8196b5;
-    font-size: 0.86rem;
-    font-weight: 700;
-    line-height: 1;
-  }
-
-  .th-sort.active span {
-    color: #66d7ff;
-  }
-
-  tbody tr {
-    background: rgba(5, 10, 20, 0.88);
-  }
-
-  tbody tr:hover {
-    background: rgba(24, 45, 82, 0.2);
-  }
-
-  .hero-cell {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .hero-cell strong {
-    font-size: 0.9rem;
-    color: #d7e6fb;
-  }
-
-  .metric {
-    font-size: 0.98rem;
-    font-weight: 620;
-    line-height: 1.05;
-  }
-
-  .metric.win {
-    color: #58cfae;
-  }
-
-  .metric.pick {
-    color: #82b0f5;
-  }
-
-  .metric.ban {
-    color: #c29be8;
-  }
-
-  .chip-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 5px;
-  }
-
-  .role-chips :global(.chip) {
-    background: rgba(23, 46, 83, 0.68);
-    border-color: rgba(113, 159, 255, 0.32);
-    color: #bdd1ee;
-  }
-
-  .lane-chips :global(.chip) {
-    background: rgba(61, 35, 87, 0.62);
-    border-color: rgba(176, 131, 255, 0.3);
-    color: #d8c5ef;
-  }
-
-  .spec-chips :global(.chip) {
-    background: rgba(21, 73, 57, 0.62);
-    border-color: rgba(74, 191, 154, 0.3);
-    color: #b5e5d8;
-  }
-
-  small,
-  .muted {
-    color: #8ea1bc;
-    font-size: 0.72rem;
-  }
-
-  .empty {
-    padding: 24px;
-    border: 1px dashed rgba(132, 177, 245, 0.22);
-    border-radius: 14px;
-    color: #97abc7;
-    text-align: center;
-  }
-
-  .footer {
-    margin-top: 14px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    color: #91a7c6;
-    font-size: 0.82rem;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-
-  .pager {
-    display: flex;
-    gap: 8px;
-  }
-
-  .pager button {
-    border-radius: 12px;
-    border: 1px solid rgba(129, 172, 239, 0.2);
-    background: rgba(33, 55, 88, 0.65);
-    color: #ccdbef;
-    font-size: 0.84rem;
-    font-weight: 600;
-    padding: 8px 12px;
-  }
-
-  .pager button:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-
-  :global(.chip) {
-    font-size: 0.7rem;
-    padding: 3px 8px;
-  }
-
-  @media (max-width: 960px) {
-    .role-grid {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-
-    .lane-grid {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-
-    .table-wrap {
-      overflow-x: auto;
-    }
-
-    .stats-table {
-      min-width: 1180px;
-      table-layout: auto;
-    }
-  }
-
-  @media (max-width: 768px) {
-    .stats-root {
-      border-radius: 22px;
-    }
-
-    .choice-grid {
-      display: flex;
-      flex-direction: row;
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      gap: 8px;
-      padding-left: 4px;
-      padding-bottom: 4px;
-      scrollbar-width: none;
-      -ms-overflow-style: none;
-    }
-
-    .choice-grid::-webkit-scrollbar {
-      display: none;
-    }
-
-    .choice-grid button {
-      flex: 0 0 64px;
-      width: 64px;
-      height: 72px;
-      min-height: unset;
-      padding: 8px 4px 6px;
-    }
-
-    .filter-icon {
-      width: 20px;
-      height: 20px;
-    }
-
-    .choice-grid button span {
-      font-size: 0.625rem;
-    }
-  }
-
-  /* ── Row highlights ──────────────────────────────────────────────────────── */
-  tbody tr.tr-high-win {
-    box-shadow: inset 3px 0 0 rgba(88, 207, 174, 0.36);
-  }
-
-  tbody tr.tr-high-ban {
-    box-shadow: inset 3px 0 0 rgba(194, 155, 232, 0.38);
-  }
-
-  /* ── Hero name button ────────────────────────────────────────────────────── */
-  .hero-name-btn {
-    background: transparent;
-    border: 0;
-    padding: 0;
-    color: #d7e6fb;
-    font-size: 0.9rem;
-    font-weight: 600;
-    text-align: left;
-    cursor: pointer;
-    line-height: 1.3;
-  }
-
-  .hero-name-btn:hover {
-    color: #7ed6ff;
-    text-decoration: underline;
-    text-underline-offset: 2px;
-  }
-
-  .hero-name-btn:focus-visible {
-    outline: 2px solid rgba(48, 221, 255, 0.55);
-    outline-offset: 2px;
-    border-radius: 4px;
-  }
-
-  /* ── Insight + Draft Usage badges ────────────────────────────────────────── */
-  .insight-cell {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .ins-badge, .du-badge {
+  .ins-badge {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    font-size: 0.66rem;
+    font-size: 0.68rem;
     font-weight: 700;
-    letter-spacing: 0.03em;
-    padding: 2px 7px;
-    border-radius: 20px;
+    padding: 4px 8px;
+    border-radius: 999px;
     white-space: nowrap;
-    line-height: 1.5;
+    flex-shrink: 0;
   }
 
   .ins-icon {
@@ -894,92 +1120,346 @@
     height: 13px;
     object-fit: contain;
     flex: 0 0 13px;
-    filter: drop-shadow(0 0 4px rgba(90, 247, 255, 0.26));
   }
 
-  .ins-hidden-op    { background: rgba(102, 215, 255, 0.14); border: 1px solid rgba(102, 215, 255, 0.35); color: #66d7ff; }
-  .ins-safe-pick    { background: rgba(88, 207, 174, 0.14);  border: 1px solid rgba(88, 207, 174, 0.35);  color: #58cfae; }
-  .ins-meta-priority{ background: rgba(255, 145, 60, 0.14);  border: 1px solid rgba(255, 145, 60, 0.38);  color: #ff9c4e; }
-  .ins-risky-meta   { background: rgba(255, 190, 50, 0.13);  border: 1px solid rgba(255, 190, 50, 0.34);  color: #ffc94e; }
-  .ins-niche-pick   { background: rgba(176, 131, 255, 0.13); border: 1px solid rgba(176, 131, 255, 0.3);  color: #c4a0f5; }
-  .ins-avoid        { background: rgba(255, 80, 80, 0.13);   border: 1px solid rgba(255, 80, 80, 0.3);    color: #ff6c6c; }
+  .ins-hidden-op {
+    background: rgba(102, 215, 255, 0.14);
+    border: 1px solid rgba(102, 215, 255, 0.35);
+    color: #66d7ff;
+  }
 
-  .du-badge { font-weight: 600; font-size: 0.62rem; opacity: 0.88; }
-  .du-deny        { background: rgba(255, 100, 100, 0.1); border: 1px solid rgba(255, 100, 100, 0.25); color: #ff8a8a; }
-  .du-safe        { background: rgba(88, 207, 174, 0.1);  border: 1px solid rgba(88, 207, 174, 0.25);  color: #4ec9a5; }
-  .du-surprise    { background: rgba(102, 215, 255, 0.1); border: 1px solid rgba(102, 215, 255, 0.25); color: #5ec7f5; }
-  .du-risky       { background: rgba(255, 190, 50, 0.1);  border: 1px solid rgba(255, 190, 50, 0.25);  color: #e8b84c; }
-  .du-situational { background: rgba(160, 160, 180, 0.1); border: 1px solid rgba(160, 160, 180, 0.22); color: #aab4c8; }
+  .ins-safe-pick {
+    background: rgba(88, 207, 174, 0.14);
+    border: 1px solid rgba(88, 207, 174, 0.35);
+    color: #58cfae;
+  }
 
-  /* ── Quick action buttons ────────────────────────────────────────────────── */
-  .action-cell {
+  .ins-meta-priority {
+    background: rgba(255, 145, 60, 0.14);
+    border: 1px solid rgba(255, 145, 60, 0.38);
+    color: #ff9c4e;
+  }
+
+  .ins-risky-meta {
+    background: rgba(255, 190, 50, 0.13);
+    border: 1px solid rgba(255, 190, 50, 0.34);
+    color: #ffc94e;
+  }
+
+  .ins-niche-pick {
+    background: rgba(176, 131, 255, 0.13);
+    border: 1px solid rgba(176, 131, 255, 0.3);
+    color: #c4a0f5;
+  }
+
+  .ins-avoid {
+    background: rgba(255, 80, 80, 0.13);
+    border: 1px solid rgba(255, 80, 80, 0.3);
+    color: #ff8e8e;
+  }
+
+  .metric-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .metric-box {
+    border: 1px solid rgba(0, 229, 255, 0.12);
+    border-radius: 10px;
+    background: rgba(2, 7, 18, 0.52);
+    padding: 7px 8px;
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .metric-box.active-sort {
+    border-color: rgba(0, 229, 255, 0.45);
+    background: rgba(0, 71, 199, 0.18);
+  }
+
+  .metric-head {
     display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-
-  .act-btn {
-    display: inline-block;
-    font-size: 0.64rem;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    padding: 3px 7px;
-    border-radius: 8px;
-    border: 1px solid transparent;
-    text-decoration: none;
-    text-align: center;
-    line-height: 1.4;
-    transition: background 150ms ease-out, border-color 150ms ease-out;
-  }
-
-  .act-tier    { background: rgba(40, 62, 102, 0.7);   border-color: rgba(100, 160, 255, 0.28); color: #96c0f8; }
-  .act-counter { background: rgba(75, 36, 90, 0.7);    border-color: rgba(200, 130, 255, 0.28); color: #d4a0ff; }
-  .act-draft   { background: rgba(22, 68, 78, 0.7);    border-color: rgba(48, 221, 200, 0.28);  color: #3fe0c8; }
-
-  .act-btn:hover  { filter: brightness(1.18); border-color: rgba(255,255,255,0.22); }
-
-  /* ── Insight summary panel ───────────────────────────────────────────────── */
-  .insight-summary {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    margin-bottom: 16px;
-    padding: 12px 14px;
-    border: 1px solid rgba(100, 160, 255, 0.16);
-    border-radius: 18px;
-    background: rgba(10, 20, 40, 0.6);
-  }
-
-  .summary-group {
-    flex: 1 1 140px;
-    min-width: 120px;
-  }
-
-  .summary-label {
-    font-size: 0.65rem;
-    font-weight: 800;
-    letter-spacing: 0.07em;
-    text-transform: uppercase;
-    margin-bottom: 6px;
-    padding: 2px 7px;
-    border-radius: 20px;
-    display: inline-block;
-  }
-
-  .summary-heroes {
-    display: flex;
-    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
     gap: 4px;
   }
 
-  .summary-pill {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    font-size: 0.72rem;
-    color: #c2d5ee;
+  .metric-label {
+    font-size: 0.64rem;
+    color: var(--muted);
+    font-weight: 600;
+    white-space: nowrap;
   }
 
+  .metric-status {
+    font-size: 0.6rem;
+    color: #a9cbe8;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 
+  .metric-val {
+    font-size: 0.9rem;
+    font-weight: 800;
+    line-height: 1.1;
+  }
+
+  .metric-win {
+    color: #6ee7b7;
+  }
+
+  .metric-pick {
+    color: #7dd3fc;
+  }
+
+  .metric-ban {
+    color: #fda4af;
+  }
+
+  .metric-bar {
+    width: 100%;
+    height: 3px;
+    border-radius: 999px;
+    background: rgba(110, 168, 196, 0.18);
+    overflow: hidden;
+  }
+
+  .metric-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+  }
+
+  .fill-win {
+    background: #34d399;
+  }
+
+  .fill-pick {
+    background: #38bdf8;
+  }
+
+  .fill-ban {
+    background: #fb7185;
+  }
+
+  .card-footer-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .footer-tags {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .du-badge {
+    font-size: 0.66rem;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+  }
+
+  .du-deny {
+    background: rgba(255, 100, 100, 0.12);
+    border-color: rgba(255, 100, 100, 0.28);
+    color: #ff9898;
+  }
+
+  .du-safe {
+    background: rgba(88, 207, 174, 0.12);
+    border-color: rgba(88, 207, 174, 0.28);
+    color: #5cd6b1;
+  }
+
+  .du-surprise {
+    background: rgba(102, 215, 255, 0.12);
+    border-color: rgba(102, 215, 255, 0.28);
+    color: #72d2ff;
+  }
+
+  .du-risky {
+    background: rgba(255, 190, 50, 0.12);
+    border-color: rgba(255, 190, 50, 0.28);
+    color: #f4c65d;
+  }
+
+  .du-situational {
+    background: rgba(160, 160, 180, 0.12);
+    border-color: rgba(160, 160, 180, 0.24);
+    color: #bcc8dc;
+  }
+
+  .sample-pill {
+    font-size: 0.68rem;
+    color: var(--muted);
+    font-weight: 600;
+  }
+
+  .chevron {
+    font-size: 0.62rem;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+
+  .stat-drawer {
+    border-top: 1px solid rgba(0, 229, 255, 0.16);
+    background: rgba(2, 7, 18, 0.58);
+    padding: 12px;
+    display: grid;
+    gap: 10px;
+  }
+
+  .drawer-reason {
+    font-size: 0.78rem;
+    line-height: 1.42;
+    color: #d6eafc;
+  }
+
+  .spec-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .spec-tag {
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(0, 229, 255, 0.22);
+    background: rgba(6, 23, 46, 0.85);
+    color: #c2e3ff;
+    font-size: 0.68rem;
+    font-weight: 600;
+  }
+
+  .drawer-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 7px;
+  }
+
+  .drawer-link {
+    min-height: 36px;
+    padding: 6px 11px;
+    border-radius: 9px;
+    border: 1px solid rgba(0, 229, 255, 0.28);
+    background: rgba(6, 23, 46, 0.85);
+    color: #cfe6fb;
+    font-size: 0.74rem;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .drawer-link--accent {
+    border-color: var(--p-cyan);
+    background: rgba(0, 123, 255, 0.26);
+    color: var(--p-ice);
+  }
+
+  .back-to-top {
+    position: fixed;
+    right: 14px;
+    bottom: calc(70px + env(safe-area-inset-bottom));
+    z-index: 40;
+    min-height: 40px;
+    padding: 8px 13px;
+    border-radius: 999px;
+    border: 1px solid rgba(0, 229, 255, 0.45);
+    background: rgba(6, 23, 46, 0.95);
+    color: var(--p-ice);
+    font-size: 0.76rem;
+    font-weight: 700;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  }
+
+  /* Desktop layout (>= 1024px) */
+  @media (min-width: 1024px) {
+    .stats-root {
+      border: 1px solid rgba(0, 229, 255, 0.2);
+      border-radius: 24px;
+      padding: 20px;
+      background: rgba(6, 23, 46, 0.48);
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.3);
+    }
+
+    .mobile-dock,
+    .back-to-top {
+      display: none;
+    }
+
+    .desktop-head {
+      display: grid;
+      gap: 14px;
+      margin-bottom: 18px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid rgba(0, 229, 255, 0.16);
+    }
+
+    .desktop-title-row {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .stats-title {
+      margin-bottom: 4px;
+      line-height: 1.06;
+    }
+
+    .head-sub {
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+
+    .desktop-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .desktop-search-wrap {
+      width: 220px;
+    }
+
+    .search-input {
+      font-size: 0.86rem;
+      min-height: 40px;
+      padding: 8px 34px 8px 12px;
+    }
+
+    .engine-select {
+      max-width: none;
+      min-height: 40px;
+      font-size: 0.82rem;
+      padding: 7px 12px;
+    }
+
+    .desktop-filter-bars {
+      display: grid;
+      gap: 10px;
+    }
+
+    .stats-feed {
+      grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+      gap: 12px;
+      align-items: start;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .stat-card {
+      transition: none;
+    }
+  }
 </style>
