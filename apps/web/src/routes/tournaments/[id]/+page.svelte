@@ -4,7 +4,7 @@
   import { browser } from "$app/environment";
   import { invalidateAll } from "$app/navigation";
   import { apiUrl } from "$lib/api";
-  import { Card, HeroAvatar } from "@mlbb/ui";
+  import { Card } from "@mlbb/ui";
   import DraftPanel from "$lib/components/DraftPanel.svelte";
   import HeroPicker from "$lib/components/HeroPicker.svelte";
 
@@ -19,6 +19,7 @@
       playoffAdvanceCount?: number | null;
       playoffThirdPlaceBestOf?: number | null;
       regularSeasonFormat?: string | null;
+      matchBestOf?: number | null;
       advanceToPlayoffs?: number;
       totalTeams: number;
       totalRounds: number;
@@ -90,9 +91,16 @@
       }>;
     } | null;
     entry?: string | null;
+    heroes?: Array<{ mlid: number; name: string; imageKey: string; rolePrimary: string }>;
   };
 
   $: showPostmatchIntelligence = data.entry === "tournament_intelligence_meta";
+
+  type DetailTab = "standings" | "schedule" | "bracket" | "intel";
+  let activeTab: DetailTab = "standings";
+  let initializedTabEventId: number | null = null;
+  let teamSearch = "";
+  let roundStatusFilter: "all" | "active" | "upcoming" | "finished" = "all";
 
   let selectedStandingTeamId: number | null = null;
   let bracketAnchor: HTMLDivElement | null = null;
@@ -211,30 +219,63 @@
     );
   }
 
+  function normalizedRoundStatus(round: { status: string; scheduledDate?: string | null }): "active" | "upcoming" | "finished" {
+    const dateStatus = getRoundDateStatusLabel(round.scheduledDate);
+    const raw = (dateStatus ?? round.status).toLowerCase();
+    if (raw === "active" || raw === "ongoing") return "active";
+    if (raw === "upcoming" || raw === "pending") return "upcoming";
+    return "finished";
+  }
+
+  function expandAllVisibleRounds() {
+    expandedRounds = new Set(filteredBracketRounds.map((round) => round.roundNumber));
+  }
+
+  function collapseAllRounds() {
+    expandedRounds = new Set();
+  }
+
+  function clearTeamAndRoundFilters() {
+    selectedStandingTeamId = null;
+    teamSearch = "";
+    roundStatusFilter = "all";
+  }
+
   async function toggleStandingTeam(teamId: number) {
     const nextSelectedTeamId = selectedStandingTeamId === teamId ? null : teamId;
     selectedStandingTeamId = nextSelectedTeamId;
 
     if (nextSelectedTeamId !== null) {
+      activeTab = hasScheduleTab ? "schedule" : (hasBracketTab ? "bracket" : activeTab);
       await tick();
       bracketAnchor?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   }
 
   function matchContainsSelectedTeam(match: {
-    teamA: { id: number | null } | null;
-    teamB: { id: number | null } | null;
+    teamA: { id: number | null; name?: string | null } | null;
+    teamB: { id: number | null; name?: string | null } | null;
   }) {
     if (selectedStandingTeamId === null) return false;
     return match.teamA?.id === selectedStandingTeamId || match.teamB?.id === selectedStandingTeamId;
   }
 
-  function visibleRoundMatches(round: (typeof data.bracket)[number]) {
-    if (selectedStandingTeamId === null) {
-      return round.matches;
-    }
+  function matchMatchesSearch(match: {
+    teamA: { name?: string | null } | null;
+    teamB: { name?: string | null } | null;
+  }) {
+    if (!normalizedTeamSearch) return true;
+    const teamAName = (match.teamA?.name ?? "").toLowerCase();
+    const teamBName = (match.teamB?.name ?? "").toLowerCase();
+    return teamAName.includes(normalizedTeamSearch) || teamBName.includes(normalizedTeamSearch);
+  }
 
-    return round.matches.filter((match) => matchContainsSelectedTeam(match));
+  function visibleRoundMatches(round: (typeof data.bracket)[number]) {
+    return round.matches.filter((match) => {
+      const teamOk = selectedStandingTeamId === null || matchContainsSelectedTeam(match);
+      const searchOk = matchMatchesSearch(match);
+      return teamOk && searchOk;
+    });
   }
 
   function teamSourceName(team: { sourceEventName?: string | null } | null | undefined) {
@@ -411,13 +452,14 @@
     return actions;
   }
 
-  async function submitMatchResult(matchId: number, result: MatchAdminResult) {
-    if (adminSubmittingMatchId !== null) return;
+  async function submitMatchResult(matchId: number | string, result: MatchAdminResult) {
+    const numericId = Number(matchId);
+    if (!Number.isFinite(numericId) || adminSubmittingMatchId !== null) return;
     adminSubmitError = "";
-    adminSubmittingMatchId = matchId;
+    adminSubmittingMatchId = numericId;
 
     try {
-      const response = await fetch(apiUrl(`/events/${data.event.id}/matches/${matchId}/result`), {
+      const response = await fetch(apiUrl(`/events/${data.event.id}/matches/${numericId}/result`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ result })
@@ -444,6 +486,7 @@
     name: string;
     seed: number | null;
     captainWhatsapp?: string | null;
+    sourceEventName?: string | null;
   };
 
   type PlayoffDisplayMatch = {
@@ -2132,6 +2175,46 @@
   $: postmatchItems = (data.postmatchIntelligence?.items ?? []).filter(
     (item) => item.winnerTeam && item.loserTeam
   );
+  $: normalizedTeamSearch = teamSearch.trim().toLowerCase();
+  $: selectedStandingTeamName = (() => {
+    if (selectedStandingTeamId === null) return "";
+    const standing = data.standings.find((row) => row.teamId === selectedStandingTeamId);
+    if (standing) return standing.teamName;
+    for (const round of data.bracket) {
+      for (const match of round.matches) {
+        if (match.teamA?.id === selectedStandingTeamId) return match.teamA.name;
+        if (match.teamB?.id === selectedStandingTeamId) return match.teamB.name;
+      }
+    }
+    return `Team #${selectedStandingTeamId}`;
+  })();
+  $: filteredStandings = !normalizedTeamSearch
+    ? data.standings
+    : data.standings.filter((row) => row.teamName.toLowerCase().includes(normalizedTeamSearch));
+  $: filteredBracketRounds = data.bracket
+    .filter((round) => roundStatusFilter === "all" || normalizedRoundStatus(round) === roundStatusFilter)
+    .map((round) => ({
+      ...round,
+      visibleMatches: visibleRoundMatches(round)
+    }))
+    .filter((round) =>
+      (selectedStandingTeamId === null && !normalizedTeamSearch) || round.visibleMatches.length > 0
+    );
+
+  $: hasIntelTab = showPostmatchIntelligence && postmatchItems.length > 0;
+  $: hasBracketTab = showPlayoffBracketBoard || showDEBracketBoard || showSwissStageBoard;
+  $: hasStandingsTab = showStandingsTable || showAdvancedPodium || showPlayoffFinalStanding || (showSwissFinalStanding && swissQualifiedTeams.length > 0);
+  $: hasScheduleTab = data.event.eventMode === "regular_season" || showSwissStageBoard || (data.event.eventMode === "playoffs" && playoffScheduleRounds.length > 0);
+  $: if (data.event?.id && initializedTabEventId !== data.event.id) {
+    initializedTabEventId = data.event.id;
+    activeTab = hasIntelTab
+      ? "intel"
+      : hasBracketTab
+        ? "bracket"
+        : hasStandingsTab
+          ? "standings"
+          : "schedule";
+  }
   const isDraftLogAdminEnabled = (import.meta.env.PUBLIC_TOURNAMENT_DRAFTLOG_ADMIN as string) === "1";
   let selectedDraftLogMatchId = "";
   let teamAPicksInput = "";
@@ -2200,12 +2283,16 @@
     }
   }
 
-  const heroMap = new Map(data.heroes.map((hero: any) => [hero.mlid, hero]));
+  $: heroMap = new Map<number, { name: string; imageKey: string }>(
+    (data.heroes ?? []).map((hero) => [hero.mlid, { name: hero.name, imageKey: hero.imageKey }])
+  );
 
-  async function loadDraftForMatch(matchId: number) {
-    if (draftDataCache.has(matchId)) return draftDataCache.get(matchId);
+  async function loadDraftForMatch(matchId: number | string) {
+    const numericId = typeof matchId === "number" ? matchId : Number(matchId);
+    if (!Number.isFinite(numericId) || numericId <= 0) return null;
+    if (draftDataCache.has(numericId)) return draftDataCache.get(numericId);
     try {
-      const res = await fetch(apiUrl(`/events/${data.event.id}/matches/${matchId}/draft-log`));
+      const res = await fetch(apiUrl(`/events/${data.event.id}/matches/${numericId}/draft-log`));
       if (res.ok) {
         const raw = await res.json();
         // New format: { games: [{ gameNumber, teamA: {picks, bans}, teamB: {picks, bans} }], totalGames }
@@ -2225,7 +2312,7 @@
         } else {
           draft = raw;
         }
-        if (draft) draftDataCache.set(matchId, draft);
+        if (draft) draftDataCache.set(numericId, draft);
         return draft;
       }
     } catch {}
@@ -2299,8 +2386,10 @@
     matchScreenshots = [];
   }
 
-  function imageKeyOf(heroName: string): string {
-    return heroImageMap.get(heroName.toLowerCase()) ?? "";
+  function handleModalKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape" && selectedMatchDetail) {
+      closeMatchDetail();
+    }
   }
 
   async function submitDraftAction(heroId: number) {
@@ -2339,13 +2428,20 @@
   });
 </script>
 
+<svelte:window on:keydown={handleModalKeydown} />
+
 <section class="event-page">
   <header class="event-header">
     <div class="event-copy">
       <div class="event-topbar">
-        <a class="back-link" href="/tournaments">Back to Tournament</a>
+        <a class="back-link" href="/tournaments">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+            <path d="M15 18l-6-6 6-6" />
+          </svg>
+          <span>Tournaments</span>
+        </a>
         <div class="header-actions">
-          <div class={`status-chip ${statusTone(data.event.status)}`}>{data.event.status}</div>
+          <span class={`status-chip ${statusTone(data.event.status)}`}>{data.event.status}</span>
           <button
             class="refresh-button"
             type="button"
@@ -2354,23 +2450,145 @@
             on:click={() => void refreshTournamentView(true)}
             disabled={isRefreshing}
           >
-            {#if isRefreshing && isManualRefresh}
-              <span class="refresh-spinner" aria-hidden="true">⏳</span>
-            {:else}
-              <span aria-hidden="true">🔄</span>
-            {/if}
+            <svg class:is-spinning={isRefreshing && isManualRefresh} width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <path d="M21 3v6h-6" />
+            </svg>
           </button>
         </div>
       </div>
       <h1 class="page-title">{data.event.name}</h1>
-      <p class="viewer-note">{formatEventLabel(data.event)} · {data.event.totalTeams} teams · {data.event.totalRounds} rounds</p>
-      {#if completionRuleLabel}
-        <p class="viewer-note">Completion Rule: {completionRuleLabel}</p>
-      {/if}
-
-
+      <div class="event-meta-pills">
+        <span class="event-meta-pill is-accent">{formatEventLabel(data.event)}</span>
+        <span class="event-meta-pill">{data.event.totalTeams} Teams</span>
+        <span class="event-meta-pill">{data.event.totalRounds} Rounds</span>
+        {#if data.event.matchBestOf}
+          <span class="event-meta-pill">BO{data.event.matchBestOf}</span>
+        {/if}
+        {#if data.event.eventMode === "regular_season" && (data.event.advanceToPlayoffs ?? 0) > 0}
+          <span class="event-meta-pill">Top {data.event.advanceToPlayoffs} Playoffs</span>
+        {/if}
+        {#if completionRuleLabel}
+          <span class="event-meta-pill">{completionRuleLabel}</span>
+        {/if}
+      </div>
     </div>
   </header>
+
+  <div class="mobile-dock">
+    <div class="dock-tabs" role="tablist" aria-label="Tournament views">
+      {#if hasStandingsTab}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "standings"}
+          class="dock-tab"
+          class:is-active={activeTab === "standings"}
+          on:click={() => (activeTab = "standings")}
+        >
+          <span>Standings</span>
+          {#if data.standings.length > 0}
+            <span class="tab-count">{data.standings.length}</span>
+          {/if}
+        </button>
+      {/if}
+      {#if hasScheduleTab}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "schedule"}
+          class="dock-tab"
+          class:is-active={activeTab === "schedule"}
+          on:click={() => (activeTab = "schedule")}
+        >
+          <span>Schedule</span>
+          {#if data.bracket.length > 0}
+            <span class="tab-count">{data.bracket.length}R</span>
+          {/if}
+        </button>
+      {/if}
+      {#if hasBracketTab}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "bracket"}
+          class="dock-tab"
+          class:is-active={activeTab === "bracket"}
+          on:click={() => (activeTab = "bracket")}
+        >
+          <span>{showSwissStageBoard ? "Swiss" : "Bracket"}</span>
+        </button>
+      {/if}
+      {#if hasIntelTab}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "intel"}
+          class="dock-tab"
+          class:is-active={activeTab === "intel"}
+          on:click={() => (activeTab = "intel")}
+        >
+          <span>Intel</span>
+          <span class="tab-count">{postmatchItems.length}</span>
+        </button>
+      {/if}
+    </div>
+
+    {#if selectedStandingTeamId !== null || activeTab === "standings" || activeTab === "schedule"}
+      <div class="dock-controls">
+        {#if selectedStandingTeamId !== null}
+          <div class="selected-chip-row">
+            <button
+              type="button"
+              class="team-filter-chip"
+              on:click={() => (selectedStandingTeamId = null)}
+              aria-label={`Clear team filter ${selectedStandingTeamName}`}
+            >
+              <span>Team: <strong>{selectedStandingTeamName}</strong></span>
+              <span aria-hidden="true">✕</span>
+            </button>
+          </div>
+        {/if}
+
+        {#if activeTab === "standings" || activeTab === "schedule"}
+          <div class="dock-search-row">
+            <label class="dock-search-box" aria-label="Search team">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path d="M20 20l-3.5-3.5" />
+              </svg>
+              <input
+                class="dock-search-input"
+                type="search"
+                bind:value={teamSearch}
+                placeholder="Search team..."
+              />
+            </label>
+            {#if teamSearch}
+              <button type="button" class="dock-clear-btn" aria-label="Clear search" on:click={() => (teamSearch = "")}>✕</button>
+            {/if}
+          </div>
+        {/if}
+
+        {#if activeTab === "schedule" && !showSwissStageBoard && data.event.eventMode !== "playoffs"}
+          <div class="dock-round-bar">
+            <div class="round-filter-strip" role="group" aria-label="Filter rounds by status">
+              <button type="button" class="round-pill" class:is-active={roundStatusFilter === "all"} on:click={() => (roundStatusFilter = "all")}>All</button>
+              <button type="button" class="round-pill" class:is-active={roundStatusFilter === "active"} on:click={() => (roundStatusFilter = "active")}>Today</button>
+              <button type="button" class="round-pill" class:is-active={roundStatusFilter === "upcoming"} on:click={() => (roundStatusFilter = "upcoming")}>Upcoming</button>
+              <button type="button" class="round-pill" class:is-active={roundStatusFilter === "finished"} on:click={() => (roundStatusFilter = "finished")}>Finished</button>
+            </div>
+            <div class="round-bulk-actions">
+              <button type="button" class="bulk-btn" on:click={expandAllVisibleRounds}>Expand</button>
+              <button type="button" class="bulk-btn" on:click={collapseAllRounds}>Collapse</button>
+            </div>
+          </div>
+        {/if}
+      </div>
+    {/if}
+  </div>
+
+  <div bind:this={bracketAnchor}></div>
 
   {#if adminMode}
     <div class="draft-admin-panel">
@@ -2409,7 +2627,7 @@
           {/if}
         {/await}
         <HeroPicker
-          heroes={data.heroes}
+          heroes={data.heroes ?? []}
           disabledMlids={getDisabledMlids(draftAdminMatchId)}
           onSelect={submitDraftAction}
         />
@@ -2417,7 +2635,7 @@
     </div>
   {/if}
 
-  {#if showPostmatchIntelligence && postmatchItems.length > 0}
+  {#if activeTab === "intel" && showPostmatchIntelligence && postmatchItems.length > 0}
     <Card title="Tournament Intelligence · Winner vs Loser Review">
       <section class="postmatch-intel">
         {#if data.postmatchIntelligence?.methodologyNote}
@@ -2554,6 +2772,7 @@
     </Card>
   {/if}
 
+  {#if activeTab === "standings"}
   {#if showAdvancedPodium}
     <Card title="Final Standing · Qualified to Playoffs">
       <section class="advanced-podium" aria-label={`Top ${qualifiedToNextStageCount} teams qualified`}>
@@ -2572,58 +2791,107 @@
 
   {#if showStandingsTable}
     <Card title="Standings">
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Rank</th>
-              <th>Team</th>
-              {#each standingsHeaders as header}
-                <th title={header.title} class="hint-header">
-                  <span>{header.label}</span>
-                </th>
-              {/each}
-            </tr>
-          </thead>
-          <tbody>
-            {#each data.standings as row}
-              <tr
-                aria-pressed={selectedStandingTeamId === row.teamId}
-                class:rank-gold={row.rank === 1}
-                class:rank-silver={row.rank === 2}
-                class:rank-bronze={row.rank === 3}
-                class:rank-top4={row.rank === 4}
-                class:standing-row-active={selectedStandingTeamId === row.teamId}
-                role="button"
-                tabindex="0"
-                on:click={() => toggleStandingTeam(row.teamId)}
-                on:keydown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    toggleStandingTeam(row.teamId);
-                  }
-                }}
+      <p class="standings-tip">Tap a team to jump to their match schedule.</p>
+      {#if filteredStandings.length === 0}
+        <div class="filter-empty-state">
+          <p>No teams match "{teamSearch}".</p>
+          <button type="button" class="filter-reset-btn" on:click={() => (teamSearch = "")}>Clear Search</button>
+        </div>
+      {:else}
+        <div class="standings-mobile-list">
+          {#each filteredStandings as row (row.teamId)}
+            <button
+              type="button"
+              class="standing-card"
+              class:is-gold={row.rank === 1}
+              class:is-silver={row.rank === 2}
+              class:is-bronze={row.rank === 3}
+              class:is-qualified={row.rank <= qualifiedToNextStageCount}
+              class:is-selected={selectedStandingTeamId === row.teamId}
+              aria-pressed={selectedStandingTeamId === row.teamId}
+              on:click={() => toggleStandingTeam(row.teamId)}
+            >
+              <span
+                class="standing-rank"
+                class:is-gold={row.rank === 1}
+                class:is-silver={row.rank === 2}
+                class:is-bronze={row.rank === 3}
+                class:is-qualified={row.rank > 3 && row.rank <= qualifiedToNextStageCount}
               >
-                <td>{row.rank}</td>
-                <td>{row.teamName}</td>
-                <td>{row.played}</td>
-                <td>{row.win}</td>
-                <td>{row.lose}</td>
-                {#if !isRR}
-                  <td>{row.draw}</td>
-                  <td>{row.bye}</td>
-                {/if}
-                <td>{row.score}</td>
-                <td>{formatPointDiff(row.pointDiff)}</td>
-                {#if !isRR}
-                  <td>{row.buchholz}</td>
-                {/if}
-                <td>{row.headToHead}</td>
+                #{row.rank}
+              </span>
+              <span class="standing-main">
+                <strong class="standing-team-name">{row.teamName}</strong>
+                <span class="standing-sub-metrics">
+                  {row.played}P · {row.win}W-{row.lose}L{#if !isRR && row.draw > 0}-{row.draw}D{/if} · {formatPointDiff(row.pointDiff)}
+                </span>
+              </span>
+              <span class="standing-right">
+                <strong class="standing-score">{row.score} <small>pts</small></strong>
+                <span class="standing-chevron" aria-hidden="true">›</span>
+              </span>
+            </button>
+            {#if !normalizedTeamSearch && qualifiedToNextStageCount > 0 && row.rank === qualifiedToNextStageCount && data.standings.length > qualifiedToNextStageCount}
+              <div class="cutoff-divider">
+                <span>Top {qualifiedToNextStageCount} Playoff Cutoff</span>
+              </div>
+            {/if}
+          {/each}
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Rank</th>
+                <th>Team</th>
+                {#each standingsHeaders as header}
+                  <th title={header.title} class="hint-header">
+                    <span>{header.label}</span>
+                  </th>
+                {/each}
               </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {#each filteredStandings as row (row.teamId)}
+                <tr
+                  aria-pressed={selectedStandingTeamId === row.teamId}
+                  class:rank-gold={row.rank === 1}
+                  class:rank-silver={row.rank === 2}
+                  class:rank-bronze={row.rank === 3}
+                  class:rank-top4={row.rank === 4}
+                  class:standing-row-active={selectedStandingTeamId === row.teamId}
+                  role="button"
+                  tabindex="0"
+                  on:click={() => toggleStandingTeam(row.teamId)}
+                  on:keydown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      toggleStandingTeam(row.teamId);
+                    }
+                  }}
+                >
+                  <td>{row.rank}</td>
+                  <td>{row.teamName}</td>
+                  <td>{row.played}</td>
+                  <td>{row.win}</td>
+                  <td>{row.lose}</td>
+                  {#if !isRR}
+                    <td>{row.draw}</td>
+                    <td>{row.bye}</td>
+                  {/if}
+                  <td>{row.score}</td>
+                  <td>{formatPointDiff(row.pointDiff)}</td>
+                  {#if !isRR}
+                    <td>{row.buchholz}</td>
+                  {/if}
+                  <td>{row.headToHead}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
     </Card>
   {/if}
 
@@ -2663,12 +2931,12 @@
       </section>
     </Card>
   {/if}
+  {/if}
 
+  {#if activeTab === "bracket"}
   {#if showSwissStageBoard}
     <Card title="Swiss Stage">
       <p class="swiss-microcopy">{swissMicrocopy}</p>
-
-      <div bind:this={bracketAnchor}></div>
 
       <div class="swiss-board-wrap">
         <p class="swiss-board-mobile-hint">← Scroll to view full Swiss bracket →</p>
@@ -2777,10 +3045,8 @@
 
 
 
-  {#if data.event.eventMode === "regular_season" || showPlayoffBracketBoard || showSwissStageBoard}
-    <Card title={showPlayoffBracketBoard ? "Bracket" : "Schedule"}>
-      <div bind:this={bracketAnchor}></div>
-      {#if showPlayoffBracketBoard}
+  {#if showPlayoffBracketBoard}
+    <Card title="Bracket">
       <div class="playoff-board-wrap">
         <p class="playoff-board-mobile-hint">← Scroll to see full bracket →</p>
         <div
@@ -2825,8 +3091,6 @@
                 class:playoff-board-match-bye={match.isBye && !match.isPlaceholder}
                 class:playoff-board-match-third-place={match.matchLabel === "Third Place Match"}
                 class="playoff-board-match"
-                class:clickable={match.result !== "pending" && match.teamA && match.teamB}
-                on:click={() => openMatchDetail(match)}
                 style={`left: ${roundIndex * (PLAYOFF_COLUMN_WIDTH + PLAYOFF_COLUMN_GAP)}px; top: ${match.topOffset}px; width: ${PLAYOFF_COLUMN_WIDTH}px;`}
               >
                 <div class="playoff-match-label">{match.matchLabel ?? ""}</div>
@@ -2847,7 +3111,19 @@
                     {/if}
                   </div>
                 {/if}
-                <div class="playoff-match clickable" on:click={() => openMatchDetail(match)}>
+                <div
+                  class="playoff-match"
+                  class:clickable={match.result !== "pending" && match.teamA && match.teamB}
+                  role="button"
+                  tabindex="0"
+                  on:click={() => openMatchDetail(match)}
+                  on:keydown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      openMatchDetail(match);
+                    }
+                  }}
+                >
                   <div
                     class:selected-team={selectedStandingTeamId === match.teamA?.id}
                     class:winner={match.winnerTeamId === match.teamA?.id}
@@ -2861,6 +3137,7 @@
                         target="_blank"
                         rel="noreferrer noopener"
                         aria-label={`Open WhatsApp contact for ${match.teamA.name}`}
+                        on:click|stopPropagation
                       >
                         <span class="team-contact-badge">WA</span>
                       </a>
@@ -2881,6 +3158,7 @@
                         target="_blank"
                         rel="noreferrer noopener"
                         aria-label={`Open WhatsApp contact for ${match.teamB.name}`}
+                        on:click|stopPropagation
                       >
                         <span class="team-contact-badge">WA</span>
                       </a>
@@ -2902,7 +3180,7 @@
                       <button
                         type="button"
                         class="admin-match-button"
-                        on:click={() => void submitMatchResult(match.id as number, action.result)}
+                        on:click|stopPropagation={() => void submitMatchResult(match.id, action.result)}
                         disabled={adminSubmittingMatchId === match.id}
                       >
                         {adminSubmittingMatchId === match.id ? "Menyimpan..." : action.label}
@@ -2942,7 +3220,18 @@
               >
                 <div class="playoff-match-label">{match.matchLabel ?? "Third Place Match"}</div>
                 <div class="playoff-match-meta">Match #{match.pairingOrder}</div>
-                <div class="playoff-match clickable" on:click={() => openMatchDetail(match)}>
+                <div
+                  class="playoff-match clickable"
+                  role="button"
+                  tabindex="0"
+                  on:click={() => openMatchDetail(match)}
+                  on:keydown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      openMatchDetail(match);
+                    }
+                  }}
+                >
                   <div class:selected-team={selectedStandingTeamId === match.teamA?.id} class:winner={match.winnerTeamId === match.teamA?.id} class="playoff-team">
                     <span class="playoff-name">{playoffSideName(match, "A")}</span>
                     <strong class="playoff-score">{match.scoreA ?? "-"}</strong>
@@ -2955,7 +3244,7 @@
                 {#if adminActions.length > 0}
                   <div class="admin-match-actions">
                     {#each adminActions as action}
-                      <button type="button" class="admin-match-button" on:click={() => void submitMatchResult(match.id as number, action.result)} disabled={adminSubmittingMatchId === match.id}>
+                      <button type="button" class="admin-match-button" on:click|stopPropagation={() => void submitMatchResult(match.id, action.result)} disabled={adminSubmittingMatchId === match.id}>
                         {adminSubmittingMatchId === match.id ? "Menyimpan..." : action.label}
                       </button>
                     {/each}
@@ -2967,132 +3256,11 @@
           </div>
         </div>
       </div>
-      {:else}
-      <div class="round-stack">
-        {#if showSwissStageBoard}
-          {#each swissScheduleGroups as group}
-            <details class="round-panel" open={group.status !== "finished" && group.status !== "completed"}>
-              <summary class="round-summary">
-                <span class="round-summary-title">{group.title}</span>
-                <span class="round-summary-side">
-                  <span class="round-summary-meta">{group.bestOfLabel} · {group.status}</span>
-                  <span class="round-summary-icon" aria-hidden="true"></span>
-                </span>
-              </summary>
-              <div class="match-stack">
-                {#each group.matches as match, index}
-                  <section class="match-row clickable" on:click={() => openMatchDetail(match)}>
-                    <div class="match-order">#{index + 1}</div>
-                    <div class="match-body">
-                      <div class="team-line" class:winner={match.winnerTeamId !== null && match.winnerTeamId === match.leftTeamId}>
-                        <span class="team-seed">{match.leftSeed ?? "-"}</span>
-                        <span class="team-name">{match.left}</span>
-                        <strong class="team-score">{match.scoreA ?? (match.result === "pending" ? "VS" : "-")}</strong>
-                      </div>
-                      <div class="team-line" class:winner={match.winnerTeamId !== null && match.winnerTeamId === match.rightTeamId}>
-                        <span class="team-seed">{match.rightSeed ?? "-"}</span>
-                        <span class="team-name">{match.right}</span>
-                        <strong class="team-score">{match.scoreB ?? (match.result === "pending" ? "VS" : "-")}</strong>
-                      </div>
-                    </div>
-                  </section>
-                {/each}
-              </div>
-            </details>
-          {/each}
-        {:else}
-        {#each data.bracket as round}
-          {#key `${selectedStandingTeamId ?? "all"}-${round.id}`}
-            {@const dateStatus = getRoundDateStatusLabel(round.scheduledDate)}
-            {@const roundStatusLabel = dateStatus ?? (round.status === "completed" ? "finished" : round.status)}
-            {@const roundDateLabel = formatRoundDate(round.scheduledDate)}
-            <details class="round-panel" open={expandedRounds.has(round.roundNumber)} on:toggle={(e) => handleRoundToggle(e, round.roundNumber)}>
-              <summary class="round-summary">
-                <span class="round-summary-title">{roundDateLabel ? `${roundDateLabel} · ` : ""}Round {round.roundNumber}</span>
-                <span class="round-summary-side">
-                  <span class="round-summary-meta">{roundStatusLabel}</span>
-                  <span class="round-summary-icon" aria-hidden="true"></span>
-                </span>
-              </summary>
-
-              <div class="match-stack">
-                {#each visibleRoundMatches(round) as match}
-                  {@const adminActions = buildAdminMatchActions(match, data.event.eventMode === "regular_season")}
-                  <section class:match-row-highlight={matchContainsSelectedTeam(match)} class="match-row clickable" on:click={() => openMatchDetail(match)}>
-                    <div class="match-order">#{match.pairingOrder}</div>
-                    <div class="match-body">
-                      <div
-                        class:selected-team={selectedStandingTeamId === match.teamA?.id}
-                        class:winner={match.winnerTeamId === match.teamA?.id}
-                        class="team-line"
-                      >
-                        <span class="team-seed">{match.teamA?.seed ?? "-"}</span>
-                        <span class="team-name">{playoffSideName(match, "A")}{#if teamSourceName(match.teamA)}<span class="source-tip" title={teamSourceName(match.teamA) ?? undefined}>ⓘ</span>{/if}</span>
-                        {#if round.status === "active" && match.scoreA === null && match.teamA?.captainWhatsapp}
-                          <a
-                            class="team-contact"
-                            href={buildWhatsappUrl(match.teamA.captainWhatsapp, round.roundNumber, match.teamA.name, match.teamB?.name ?? "Tim kami")}
-                            target="_blank"
-                            rel="noreferrer noopener"
-                            aria-label={`Open WhatsApp contact for ${match.teamA.name}`}
-                          >
-                            <span class="team-contact-badge">WA</span>
-                          </a>
-                        {:else}
-                          <strong class="team-score">{match.scoreA ?? "-"}</strong>
-                        {/if}
-                      </div>
-                      <div
-                        class:selected-team={selectedStandingTeamId === match.teamB?.id}
-                        class:winner={match.winnerTeamId === match.teamB?.id}
-                        class="team-line"
-                      >
-                        <span class="team-seed">{match.teamB?.seed ?? "-"}</span>
-                        <span class="team-name">{playoffSideName(match, "B")}{#if teamSourceName(match.teamB)}<span class="source-tip" title={teamSourceName(match.teamB) ?? undefined}>ⓘ</span>{/if}</span>
-                        {#if round.status === "active" && match.scoreB === null && match.teamB?.captainWhatsapp}
-                          <a
-                            class="team-contact"
-                            href={buildWhatsappUrl(match.teamB.captainWhatsapp, round.roundNumber, match.teamB.name, match.teamA?.name ?? "Tim kami")}
-                            target="_blank"
-                            rel="noreferrer noopener"
-                            aria-label={`Open WhatsApp contact for ${match.teamB.name}`}
-                          >
-                            <span class="team-contact-badge">WA</span>
-                          </a>
-                        {:else}
-                          <strong class="team-score">{match.scoreB ?? "-"}</strong>
-                        {/if}
-                      </div>
-                    </div>
-                    {#if adminActions.length > 0}
-                      <div class="match-admin-actions">
-                        {#each adminActions as action}
-                          <button
-                            class="match-admin-button"
-                            type="button"
-                            on:click={() => void submitMatchResult(match.id, action.result)}
-                            disabled={adminSubmittingMatchId !== null}
-                          >
-                            {adminSubmittingMatchId === match.id ? "Saving..." : `[${action.label}]`}
-                          </button>
-                        {/each}
-                      </div>
-                    {/if}
-                  </section>
-                {/each}
-              </div>
-            </details>
-          {/key}
-        {/each}
-        {/if}
-      </div>
-      {/if}
     </Card>
   {/if}
 
   {#if showDEBracketBoard}
     <Card title="Bracket">
-      <div bind:this={bracketAnchor}></div>
       <div class="playoff-board-wrap">
         <p class="playoff-board-mobile-hint">← Scroll to see full bracket →</p>
         <div
@@ -3395,102 +3563,277 @@
       </div>
     </Card>
   {/if}
+  {/if}
 
-  {#if data.event.eventMode === "playoffs" && playoffScheduleRounds.length > 0}
-    <Card title="Schedule">
-      <div class="round-stack">
-        {#each playoffScheduleRounds as round, roundIndex}
-            {@const roundStatusLabel = round.status === "completed" ? "finished" : round.status}
-            <details class="round-panel" open={expandedRounds.has(round.roundNumber)} on:toggle={(e) => handleRoundToggle(e, round.roundNumber)}>
+  {#if activeTab === "schedule"}
+    {#if showSwissStageBoard}
+      <Card title="Schedule">
+        <div class="round-stack">
+          {#each swissScheduleGroups as group}
+            <details class="round-panel" open={group.status !== "finished" && group.status !== "completed"}>
               <summary class="round-summary">
-                <span class="round-summary-title">{isDE ? round.stageLabel : `${round.stageLabel} · Round ${round.roundNumber}`}</span>
+                <span class="round-summary-title">{group.title}</span>
                 <span class="round-summary-side">
-                  <span class="round-summary-meta">{roundStatusLabel}</span>
+                  <span class="round-summary-meta">{group.bestOfLabel} · {group.status}</span>
                   <span class="round-summary-icon" aria-hidden="true"></span>
                 </span>
               </summary>
-
               <div class="match-stack">
-                {#each round.matches as match}
-                  {@const playoffMatchLabel = formatPlayoffMatchLabel(round.roundNumber, data.event.totalRounds, match.pairingOrder, round.matches.length)}
-                  {@const adminActions = buildAdminMatchActions(match)}
-                  <section class:match-row-highlight={matchContainsSelectedTeam(match)} class="match-row">
-                    <div class="match-order">#{match.pairingOrder}</div>
+                {#each group.matches as match, index}
+                  <div class="match-row">
+                    <div class="match-order">#{index + 1}</div>
                     <div class="match-body">
-                      {#if playoffMatchLabel}
-                        <div class="playoff-schedule-match-label">{playoffMatchLabel}</div>
-                      {/if}
-                      <div
-                        class:selected-team={selectedStandingTeamId === match.teamA?.id}
-                        class:winner={match.winnerTeamId === match.teamA?.id}
-                        class="team-line"
-                      >
-                        <span class="team-seed">{match.teamA?.seed ?? "-"}</span>
-                        <span class="team-name">{playoffSideName(match, "A")}{#if teamSourceName(match.teamA)}<span class="source-tip" title={teamSourceName(match.teamA) ?? undefined}>ⓘ</span>{/if}</span>
-                        {#if round.status === "active" && match.scoreA === null && match.teamA?.captainWhatsapp}
-                          <a
-                            class="team-contact"
-                            href={buildWhatsappUrl(match.teamA.captainWhatsapp, round.roundNumber, match.teamA?.name ?? "captain lawan", match.teamB?.name ?? "Tim kami")}
-                            target="_blank"
-                            rel="noreferrer noopener"
-                            aria-label={`Open WhatsApp contact for ${match.teamA.name}`}
-                          >
-                            <span class="team-contact-badge">WA</span>
-                          </a>
-                        {:else}
-                          <strong class="team-score">{match.scoreA ?? "-"}</strong>
-                        {/if}
+                      <div class="team-line" class:winner={match.winnerTeamId !== null && match.winnerTeamId === match.leftTeamId}>
+                        <span class="team-seed">{match.leftSeed ?? "-"}</span>
+                        <span class="team-name">{match.left}</span>
+                        <strong class="team-score">{match.scoreA ?? (match.result === "pending" ? "VS" : "-")}</strong>
                       </div>
-                      <div
-                        class:selected-team={selectedStandingTeamId === match.teamB?.id}
-                        class:winner={match.winnerTeamId === match.teamB?.id}
-                        class="team-line"
-                      >
-                        <span class="team-seed">{match.teamB?.seed ?? "-"}</span>
-                        <span class="team-name">{playoffSideName(match, "B")}{#if teamSourceName(match.teamB)}<span class="source-tip" title={teamSourceName(match.teamB) ?? undefined}>ⓘ</span>{/if}</span>
-                        {#if round.status === "active" && match.scoreB === null && match.teamB?.captainWhatsapp}
-                          <a
-                            class="team-contact"
-                            href={buildWhatsappUrl(match.teamB.captainWhatsapp, round.roundNumber, match.teamB?.name ?? "captain lawan", match.teamA?.name ?? "Tim kami")}
-                            target="_blank"
-                            rel="noreferrer noopener"
-                            aria-label={`Open WhatsApp contact for ${match.teamB?.name ?? "team B"}`}
-                          >
-                            <span class="team-contact-badge">WA</span>
-                          </a>
-                        {:else}
-                          <strong class="team-score">{match.scoreB ?? "-"}</strong>
-                        {/if}
+                      <div class="team-line" class:winner={match.winnerTeamId !== null && match.winnerTeamId === match.rightTeamId}>
+                        <span class="team-seed">{match.rightSeed ?? "-"}</span>
+                        <span class="team-name">{match.right}</span>
+                        <strong class="team-score">{match.scoreB ?? (match.result === "pending" ? "VS" : "-")}</strong>
                       </div>
                     </div>
-                    {#if adminActions.length > 0}
-                      <div class="match-admin-actions">
-                        {#each adminActions as action}
-                          <button
-                            class="match-admin-button"
-                            type="button"
-                            on:click={() => void submitMatchResult(match.id, action.result)}
-                            disabled={adminSubmittingMatchId !== null}
-                          >
-                            {adminSubmittingMatchId === match.id ? "Saving..." : `[${action.label}]`}
-                          </button>
-                        {/each}
-                      </div>
-                    {/if}
-                  </section>
+                  </div>
                 {/each}
               </div>
             </details>
           {/each}
-      </div>
-    </Card>
+        </div>
+      </Card>
+    {:else if data.event.eventMode === "regular_season"}
+      <Card title="Schedule">
+        {#if filteredBracketRounds.length === 0}
+          <div class="filter-empty-state">
+            <p>No rounds or matches match the current filters.</p>
+            <button type="button" class="filter-reset-btn" on:click={clearTeamAndRoundFilters}>Reset Filters</button>
+          </div>
+        {:else}
+          <div class="round-stack">
+            {#each filteredBracketRounds as round (round.id)}
+              {@const dateStatus = getRoundDateStatusLabel(round.scheduledDate)}
+              {@const roundStatusLabel = dateStatus ?? (round.status === "completed" ? "finished" : round.status)}
+              {@const roundDateLabel = formatRoundDate(round.scheduledDate)}
+              <details class="round-panel" open={expandedRounds.has(round.roundNumber)} on:toggle={(e) => handleRoundToggle(e, round.roundNumber)}>
+                <summary class="round-summary">
+                  <span class="round-summary-title">{roundDateLabel ? `${roundDateLabel} · ` : ""}Round {round.roundNumber}</span>
+                  <span class="round-summary-side">
+                    <span class="round-summary-badge">{round.visibleMatches.length}M</span>
+                    <span class="round-summary-meta">{roundStatusLabel}</span>
+                    <span class="round-summary-icon" aria-hidden="true"></span>
+                  </span>
+                </summary>
+
+                <div class="match-stack">
+                  {#each round.visibleMatches as match (match.id)}
+                    {@const adminActions = buildAdminMatchActions(match, true)}
+                    {@const isMatchInspectable = match.result !== "pending" && Boolean(match.teamA) && Boolean(match.teamB)}
+                    <div class:match-row-highlight={matchContainsSelectedTeam(match)} class="match-row">
+                      <div class="match-order">#{match.pairingOrder}</div>
+                      <div
+                        class="match-body"
+                        class:clickable={isMatchInspectable}
+                        role="button"
+                        aria-disabled={!isMatchInspectable}
+                        tabindex={isMatchInspectable ? 0 : -1}
+                        on:click={() => isMatchInspectable && openMatchDetail(match)}
+                        on:keydown={(e) => {
+                          if (isMatchInspectable && (e.key === "Enter" || e.key === " ")) {
+                            e.preventDefault();
+                            openMatchDetail(match);
+                          }
+                        }}
+                      >
+                        <div
+                          class:selected-team={selectedStandingTeamId === match.teamA?.id}
+                          class:winner={match.winnerTeamId === match.teamA?.id}
+                          class="team-line"
+                        >
+                          <span class="team-seed">{match.teamA?.seed ?? "-"}</span>
+                          <span class="team-name">{playoffSideName(match, "A")}{#if teamSourceName(match.teamA)}<span class="source-tip" title={teamSourceName(match.teamA) ?? undefined}>ⓘ</span>{/if}</span>
+                          {#if round.status === "active" && match.scoreA === null && match.teamA?.captainWhatsapp}
+                            <a
+                              class="team-contact"
+                              href={buildWhatsappUrl(match.teamA.captainWhatsapp, round.roundNumber, match.teamA.name, match.teamB?.name ?? "Tim kami")}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              aria-label={`Open WhatsApp contact for ${match.teamA.name}`}
+                              on:click|stopPropagation
+                            >
+                              <span class="team-contact-badge">WA</span>
+                            </a>
+                          {:else}
+                            <strong class="team-score">{match.scoreA ?? "-"}</strong>
+                          {/if}
+                        </div>
+                        <div
+                          class:selected-team={selectedStandingTeamId === match.teamB?.id}
+                          class:winner={match.winnerTeamId === match.teamB?.id}
+                          class="team-line"
+                        >
+                          <span class="team-seed">{match.teamB?.seed ?? "-"}</span>
+                          <span class="team-name">{playoffSideName(match, "B")}{#if teamSourceName(match.teamB)}<span class="source-tip" title={teamSourceName(match.teamB) ?? undefined}>ⓘ</span>{/if}</span>
+                          {#if round.status === "active" && match.scoreB === null && match.teamB?.captainWhatsapp}
+                            <a
+                              class="team-contact"
+                              href={buildWhatsappUrl(match.teamB.captainWhatsapp, round.roundNumber, match.teamB.name, match.teamA?.name ?? "Tim kami")}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              aria-label={`Open WhatsApp contact for ${match.teamB.name}`}
+                              on:click|stopPropagation
+                            >
+                              <span class="team-contact-badge">WA</span>
+                            </a>
+                          {:else}
+                            <strong class="team-score">{match.scoreB ?? "-"}</strong>
+                          {/if}
+                        </div>
+                      </div>
+                      {#if adminActions.length > 0}
+                        <div class="match-admin-actions">
+                          {#each adminActions as action}
+                            <button
+                              class="match-admin-button"
+                              type="button"
+                              on:click|stopPropagation={() => void submitMatchResult(match.id, action.result)}
+                              disabled={adminSubmittingMatchId !== null}
+                            >
+                              {adminSubmittingMatchId === match.id ? "Saving..." : `[${action.label}]`}
+                            </button>
+                          {/each}
+                        </div>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
+              </details>
+            {/each}
+          </div>
+        {/if}
+      </Card>
+    {:else if data.event.eventMode === "playoffs" && playoffScheduleRounds.length > 0}
+      <Card title="Schedule">
+        <div class="round-stack">
+          {#each playoffScheduleRounds as round}
+            {@const roundStatusLabel = round.status === "completed" ? "finished" : round.status}
+            {@const filteredPlayoffMatches = round.matches.filter((m) => (selectedStandingTeamId === null || matchContainsSelectedTeam(m)) && matchMatchesSearch(m))}
+            {#if filteredPlayoffMatches.length > 0}
+              <details class="round-panel" open={expandedRounds.has(round.roundNumber)} on:toggle={(e) => handleRoundToggle(e, round.roundNumber)}>
+                <summary class="round-summary">
+                  <span class="round-summary-title">{isDE ? round.stageLabel : `${round.stageLabel} · Round ${round.roundNumber}`}</span>
+                  <span class="round-summary-side">
+                    <span class="round-summary-badge">{filteredPlayoffMatches.length}M</span>
+                    <span class="round-summary-meta">{roundStatusLabel}</span>
+                    <span class="round-summary-icon" aria-hidden="true"></span>
+                  </span>
+                </summary>
+
+                <div class="match-stack">
+                  {#each filteredPlayoffMatches as match}
+                    {@const playoffMatchLabel = formatPlayoffMatchLabel(round.roundNumber, data.event.totalRounds, match.pairingOrder, round.matches.length)}
+                    {@const adminActions = buildAdminMatchActions(match)}
+                    {@const isMatchInspectable = match.result !== "pending" && Boolean(match.teamA) && Boolean(match.teamB)}
+                    <div class:match-row-highlight={matchContainsSelectedTeam(match)} class="match-row">
+                      <div class="match-order">#{match.pairingOrder}</div>
+                      <div
+                        class="match-body"
+                        class:clickable={isMatchInspectable}
+                        role="button"
+                        aria-disabled={!isMatchInspectable}
+                        tabindex={isMatchInspectable ? 0 : -1}
+                        on:click={() => isMatchInspectable && openMatchDetail(match)}
+                        on:keydown={(e) => {
+                          if (isMatchInspectable && (e.key === "Enter" || e.key === " ")) {
+                            e.preventDefault();
+                            openMatchDetail(match);
+                          }
+                        }}
+                      >
+                        {#if playoffMatchLabel}
+                          <div class="playoff-schedule-match-label">{playoffMatchLabel}</div>
+                        {/if}
+                        <div
+                          class:selected-team={selectedStandingTeamId === match.teamA?.id}
+                          class:winner={match.winnerTeamId === match.teamA?.id}
+                          class="team-line"
+                        >
+                          <span class="team-seed">{match.teamA?.seed ?? "-"}</span>
+                          <span class="team-name">{playoffSideName(match, "A")}{#if teamSourceName(match.teamA)}<span class="source-tip" title={teamSourceName(match.teamA) ?? undefined}>ⓘ</span>{/if}</span>
+                          {#if round.status === "active" && match.scoreA === null && match.teamA?.captainWhatsapp}
+                            <a
+                              class="team-contact"
+                              href={buildWhatsappUrl(match.teamA.captainWhatsapp, round.roundNumber, match.teamA?.name ?? "captain lawan", match.teamB?.name ?? "Tim kami")}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              aria-label={`Open WhatsApp contact for ${match.teamA.name}`}
+                              on:click|stopPropagation
+                            >
+                              <span class="team-contact-badge">WA</span>
+                            </a>
+                          {:else}
+                            <strong class="team-score">{match.scoreA ?? "-"}</strong>
+                          {/if}
+                        </div>
+                        <div
+                          class:selected-team={selectedStandingTeamId === match.teamB?.id}
+                          class:winner={match.winnerTeamId === match.teamB?.id}
+                          class="team-line"
+                        >
+                          <span class="team-seed">{match.teamB?.seed ?? "-"}</span>
+                          <span class="team-name">{playoffSideName(match, "B")}{#if teamSourceName(match.teamB)}<span class="source-tip" title={teamSourceName(match.teamB) ?? undefined}>ⓘ</span>{/if}</span>
+                          {#if round.status === "active" && match.scoreB === null && match.teamB?.captainWhatsapp}
+                            <a
+                              class="team-contact"
+                              href={buildWhatsappUrl(match.teamB.captainWhatsapp, round.roundNumber, match.teamB?.name ?? "captain lawan", match.teamA?.name ?? "Tim kami")}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              aria-label={`Open WhatsApp contact for ${match.teamB?.name ?? "team B"}`}
+                              on:click|stopPropagation
+                            >
+                              <span class="team-contact-badge">WA</span>
+                            </a>
+                          {:else}
+                            <strong class="team-score">{match.scoreB ?? "-"}</strong>
+                          {/if}
+                        </div>
+                      </div>
+                      {#if adminActions.length > 0}
+                        <div class="match-admin-actions">
+                          {#each adminActions as action}
+                            <button
+                              class="match-admin-button"
+                              type="button"
+                              on:click|stopPropagation={() => void submitMatchResult(match.id, action.result)}
+                              disabled={adminSubmittingMatchId !== null}
+                            >
+                              {adminSubmittingMatchId === match.id ? "Saving..." : `[${action.label}]`}
+                            </button>
+                          {/each}
+                        </div>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
+              </details>
+            {/if}
+          {/each}
+        </div>
+      </Card>
+    {/if}
   {/if}
 
   {#if selectedMatchDetail}
-    <div class="modal-overlay" on:click={closeMatchDetail} transition:fade={{ duration: 150 }}>
-      <div class="modal-card" on:click|stopPropagation>
+    <div class="modal-overlay" transition:fade={{ duration: 150 }}>
+      <button type="button" class="modal-backdrop" aria-label="Close match details" on:click={closeMatchDetail}></button>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="Match Details">
+        <div class="sheet-handle" aria-hidden="true"></div>
         <div class="modal-header">
-          <h4>Match Details</h4>
+          <div class="modal-title-group">
+            <h4>Match #{selectedMatchDetail.pairingOrder} Details</h4>
+            {#if selectedMatchDetail.matchBestOf}
+              <span class="modal-bo-pill">BO{selectedMatchDetail.matchBestOf}</span>
+            {/if}
+          </div>
           <button class="modal-close" type="button" aria-label="Close" on:click={closeMatchDetail}>&times;</button>
         </div>
         <div class="modal-body">
@@ -3499,18 +3842,45 @@
             <span class="score-display">{selectedMatchDetail.scoreA ?? "-"} : {selectedMatchDetail.scoreB ?? "-"}</span>
             <span class="team-name-right">{selectedMatchDetail.teamB?.name ?? "Team B"}</span>
           </div>
+
+          {#if isLoadingMatchDetail}
+            <p class="sheet-note">Loading draft logs...</p>
+          {:else if selectedMatchDraftLogs.some((g) => (g.teamAPicks?.length ?? 0) > 0 || (g.teamABans?.length ?? 0) > 0)}
+            <div class="sheet-draft-list">
+              {#each selectedMatchDraftLogs as gameLog}
+                <div class="sheet-draft-game">
+                  <div class="sheet-section-label">Game {gameLog.gameNumber ?? 1} Draft</div>
+                  <DraftPanel
+                    teamAName={selectedMatchDetail.teamA?.name ?? "Team A"}
+                    teamBName={selectedMatchDetail.teamB?.name ?? "Team B"}
+                    teamAPicks={gameLog.teamAPicks ?? []}
+                    teamBPicks={gameLog.teamBPicks ?? []}
+                    teamABans={gameLog.teamABans ?? []}
+                    teamBBans={gameLog.teamBBans ?? []}
+                    {heroMap}
+                    status={gameLog.status ?? "completed"}
+                  />
+                </div>
+              {/each}
+            </div>
+          {/if}
+
           {#if matchScreenshots.length > 0}
+            <div class="sheet-section-label">Match Screenshots</div>
             <div class="screenshot-grid">
               {#each matchScreenshots as ss}
                 <div class="screenshot-item">
                   <img src={ss.url} alt={`Game ${ss.gameNumber}`} loading="lazy" />
+                  {#if ss.caption}
+                    <p class="screenshot-caption">{ss.caption}</p>
+                  {/if}
                 </div>
               {/each}
             </div>
           {:else if screenshotsLoading}
-            <p class="hero-empty">Loading screenshots...</p>
-          {:else}
-            <p class="hero-empty">Tidak ada screenshot untuk match ini.</p>
+            <p class="sheet-note">Loading screenshots...</p>
+          {:else if !isLoadingMatchDetail && !selectedMatchDraftLogs.some((g) => (g.teamAPicks?.length ?? 0) > 0 || (g.teamABans?.length ?? 0) > 0)}
+            <p class="sheet-note">No screenshots or draft logs recorded for this match yet.</p>
           {/if}
         </div>
       </div>
@@ -3522,72 +3892,143 @@
 <style>
   .modal-overlay {
     position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: rgba(0, 0, 0, 0.66);
+    inset: 0;
     z-index: 200;
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 16px;
-    pointer-events: auto;
   }
+
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    border: 0;
+    padding: 0;
+    background: rgba(2, 7, 18, 0.78);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    cursor: pointer;
+  }
+
   .modal-card {
-    background: #0f1729;
-    border: 1px solid rgba(101, 137, 196, 0.35);
-    border-radius: 14px;
-    width: min(600px, 100%);
+    position: relative;
+    z-index: 1;
+    background: #06172e;
+    border: 1px solid rgba(90, 247, 255, 0.28);
+    border-radius: 16px;
+    width: min(620px, 100%);
     max-height: 85vh;
     overflow-y: auto;
     display: grid;
     gap: 0;
-    box-shadow: 0 24px 48px rgba(0, 0, 0, 0.5);
+    box-shadow: 0 24px 48px rgba(0, 0, 0, 0.65);
   }
+
+  .sheet-handle {
+    display: none;
+  }
+
   .modal-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 14px 16px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 12px 16px;
+    border-bottom: 1px solid rgba(90, 247, 255, 0.14);
     position: sticky;
     top: 0;
-    background: #0f1729;
-    z-index: 1;
+    background: #06172e;
+    z-index: 2;
   }
+
+  .modal-title-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
   .modal-header h4 {
-    font-size: 0.95rem;
-    color: #cdeaff;
+    font-size: 0.96rem;
+    color: var(--p-ice, #5af7ff);
     margin: 0;
   }
+
+  .modal-bo-pill {
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(90, 247, 255, 0.24);
+    background: rgba(2, 7, 18, 0.7);
+    color: var(--p-text, #f4f8ff);
+    font-size: 0.72rem;
+    font-weight: 700;
+  }
+
   .modal-close {
-    background: none;
-    border: none;
-    color: #94a3b8cc;
-    font-size: 1.3rem;
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(2, 7, 18, 0.55);
+    border: 1px solid rgba(90, 247, 255, 0.2);
+    border-radius: 10px;
+    color: var(--p-text, #f4f8ff);
+    font-size: 1.25rem;
     cursor: pointer;
-    padding: 4px 8px;
     line-height: 1;
   }
+
   .modal-close:hover {
-    color: #fff;
+    border-color: var(--p-cyan, #00e5ff);
   }
+
   .modal-body {
-    padding: 12px 16px 16px;
+    padding: 14px 16px 20px;
     display: grid;
     gap: 12px;
   }
-  .modal-section {
+
+  .sheet-draft-list,
+  .sheet-draft-game {
     display: grid;
-    gap: 4px;
+    gap: 8px;
   }
-  .modal-section h5 {
-    font-size: 0.85rem;
-    color: #9fe7ff;
+
+  .sheet-section-label {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--p-ice, #5af7ff);
+  }
+
+  .sheet-note {
     margin: 0;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
+    font-size: 0.86rem;
+    color: var(--muted, #6ea8c4);
+    text-align: center;
+    padding: 12px 0;
+  }
+
+  @media (max-width: 640px) {
+    .modal-overlay {
+      align-items: flex-end;
+      padding: 0;
+    }
+
+    .modal-card {
+      width: 100%;
+      max-height: 86dvh;
+      border-radius: 20px 20px 0 0;
+      border-bottom: 0;
+    }
+
+    .sheet-handle {
+      display: block;
+      width: 42px;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(90, 247, 255, 0.35);
+      margin: 10px auto 2px;
+    }
   }
   .match-score-center {
     display: flex;
@@ -3664,23 +4105,12 @@
     margin: 0;
   }
 
-  .back-link {
-    color: var(--muted);
-    font-size: 0.9rem;
-  }
-
   .event-topbar {
     display: flex;
     justify-content: space-between;
     gap: 12px;
     align-items: center;
     min-width: 0;
-  }
-
-  .viewer-note {
-    color: var(--muted);
-    font-size: 0.92rem;
-    max-width: 640px;
   }
 
   .match-admin-button {
@@ -4041,14 +4471,13 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 38px;
-    height: 38px;
+    width: 44px;
+    height: 44px;
     border: 1px solid rgba(123, 220, 255, 0.24);
     border-radius: 999px;
     background: rgba(12, 22, 40, 0.72);
     color: var(--text);
     line-height: 1;
-    font-size: 1rem;
     cursor: pointer;
     padding: 0;
   }
@@ -4058,8 +4487,12 @@
     opacity: 0.65;
   }
 
-  .refresh-spinner {
-    animation: refresh-pulse 0.8s ease-in-out infinite;
+  .clickable {
+    cursor: pointer;
+  }
+
+  .clickable:hover .team-line {
+    border-color: rgba(0, 229, 255, 0.42);
   }
 
   .round-stack,
@@ -4645,7 +5078,6 @@
     background: rgba(14, 24, 38, 0.95);
     border: 1px solid var(--tone-line);
     border-radius: 10px;
-    border-left: 3px solid var(--tone-line);
     box-shadow: 0 3px 11px rgba(0, 0, 0, 0.3);
     overflow: hidden;
   }
@@ -4895,8 +5327,8 @@
   }
 
   @keyframes swiss-active-pulse {
-    0%, 100% { border-left-color: var(--tone-line); }
-    50% { border-left-color: rgba(123, 220, 255, 0.72); }
+    0%, 100% { border-color: var(--tone-line); }
+    50% { border-color: rgba(123, 220, 255, 0.72); }
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -5313,11 +5745,6 @@
       justify-content: space-between;
     }
 
-    .viewer-note {
-      font-size: 0.88rem;
-      max-width: 100%;
-    }
-
     .postmatch-columns {
       grid-template-columns: 1fr;
     }
@@ -5352,9 +5779,8 @@
     }
 
     .refresh-button {
-      width: 30px;
-      height: 30px;
-      font-size: 0.82rem;
+      width: 44px;
+      height: 44px;
     }
 
     .round-summary {
@@ -5494,10 +5920,7 @@
     flex-shrink: 0;
   }
 
-  /* Upper bracket header row — CSS grid for consistent column alignment */
-  .de-col-heads-upper {
-    /* layout applied via inline style: grid-template-columns + column-gap */
-  }
+  /* Upper bracket header row uses inline grid template */
 
   /* Column head label style matches Single Elimination (clean white, no glow) */
   .playoff-stage-card.de-stage-upper .playoff-stage-label {
@@ -5635,43 +6058,470 @@
     font-size: 0.85rem;
   }
 
-.clickable { cursor: pointer; }
-.clickable:hover { box-shadow: 0 0 12px rgba(79, 195, 247, 0.3); }
-.match-detail-score-line {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  font-size: 1.4rem;
-  font-weight: 700;
-  text-align: center;
-  margin: 4px 0 12px;
-}
-.match-detail-loading,
-.match-detail-empty {
-  text-align: center;
-  padding: 40px 20px;
-  opacity: 0.6;
-}
-.screenshot-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 12px;
-  margin-top: 6px;
-}
-.screenshot-item img {
-  width: 100%;
-  border-radius: 8px;
-  border: 1px solid rgba(123, 220, 255, 0.15);
-  cursor: pointer;
-  transition: transform 0.15s;
-}
-.screenshot-item img:hover {
-  transform: scale(1.02);
-}
-.screenshot-caption {
-  color: var(--muted);
-  font-size: 0.72rem;
-  margin: 4px 0 0 0;
-}
+  .refresh-button svg.is-spinning {
+    animation: refresh-spin 0.85s linear infinite;
+  }
+
+  @keyframes refresh-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .back-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 40px;
+    padding: 0 12px 0 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(90, 247, 255, 0.18);
+    background: rgba(6, 23, 46, 0.72);
+    color: var(--p-text, #f4f8ff);
+    font-size: 0.85rem;
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  .back-link:hover {
+    border-color: rgba(0, 229, 255, 0.42);
+  }
+
+  .event-meta-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .event-meta-pill {
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(90, 247, 255, 0.16);
+    background: rgba(6, 23, 46, 0.72);
+    color: var(--muted, #6ea8c4);
+    font-size: 0.78rem;
+    font-weight: 600;
+  }
+
+  .event-meta-pill.is-accent {
+    color: var(--p-ice, #5af7ff);
+    border-color: rgba(0, 229, 255, 0.3);
+  }
+
+  .mobile-dock {
+    position: sticky;
+    top: 57px;
+    z-index: 30;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    width: 100%;
+    max-width: 100%;
+    padding: 10px 12px;
+    border-radius: 16px;
+    border: 1px solid rgba(90, 247, 255, 0.18);
+    background: rgba(2, 7, 18, 0.92);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+
+  @media (min-width: 960px) {
+    .mobile-dock {
+      top: 12px;
+    }
+  }
+
+  .dock-tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .dock-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .dock-tab {
+    flex: 1 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 0 14px;
+    border-radius: 12px;
+    border: 1px solid rgba(90, 247, 255, 0.14);
+    background: rgba(6, 23, 46, 0.65);
+    color: var(--muted, #6ea8c4);
+    font-size: 0.86rem;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+
+  .dock-tab.is-active {
+    background: rgba(0, 123, 255, 0.28);
+    border-color: var(--p-cyan, #00e5ff);
+    color: var(--p-text, #f4f8ff);
+  }
+
+  .tab-count {
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(2, 7, 18, 0.65);
+    font-size: 0.72rem;
+    color: var(--p-ice, #5af7ff);
+  }
+
+  .dock-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .selected-chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .team-filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 36px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid var(--p-cyan, #00e5ff);
+    background: rgba(0, 123, 255, 0.24);
+    color: var(--p-ice, #5af7ff);
+    font-size: 0.8rem;
+    cursor: pointer;
+  }
+
+  .dock-search-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .dock-search-box {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 40px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(90, 247, 255, 0.18);
+    background: rgba(6, 23, 46, 0.78);
+    color: var(--muted, #6ea8c4);
+  }
+
+  .dock-search-box:focus-within {
+    border-color: var(--p-cyan, #00e5ff);
+  }
+
+  .dock-search-input {
+    width: 100%;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--p-text, #f4f8ff);
+    font-size: 16px;
+    line-height: 1.3;
+    outline: none;
+  }
+
+  .dock-clear-btn {
+    flex-shrink: 0;
+    min-width: 40px;
+    min-height: 40px;
+    border-radius: 10px;
+    border: 1px solid rgba(90, 247, 255, 0.18);
+    background: rgba(6, 23, 46, 0.82);
+    color: var(--p-text, #f4f8ff);
+    cursor: pointer;
+  }
+
+  .dock-round-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .round-filter-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .round-filter-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  .round-pill,
+  .bulk-btn {
+    flex-shrink: 0;
+    min-height: 34px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid rgba(90, 247, 255, 0.16);
+    background: rgba(6, 23, 46, 0.65);
+    color: var(--muted, #6ea8c4);
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .round-pill.is-active {
+    background: rgba(0, 123, 255, 0.25);
+    border-color: var(--p-cyan, #00e5ff);
+    color: var(--p-text, #f4f8ff);
+  }
+
+  .round-bulk-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .standings-tip {
+    margin: 0 0 10px;
+    font-size: 0.82rem;
+    color: var(--muted, #6ea8c4);
+  }
+
+  .standings-mobile-list {
+    display: grid;
+    gap: 8px;
+  }
+
+  .standing-card {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 56px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid rgba(90, 247, 255, 0.14);
+    background: rgba(6, 23, 46, 0.72);
+    color: var(--p-text, #f4f8ff);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .standing-card.is-qualified {
+    border-color: rgba(0, 229, 255, 0.24);
+  }
+
+  .standing-card.is-gold {
+    background: rgba(201, 163, 72, 0.16);
+    border-color: rgba(255, 214, 110, 0.4);
+  }
+
+  .standing-card.is-silver {
+    background: rgba(168, 178, 196, 0.14);
+    border-color: rgba(196, 212, 232, 0.35);
+  }
+
+  .standing-card.is-bronze {
+    background: rgba(176, 122, 82, 0.16);
+    border-color: rgba(224, 158, 108, 0.35);
+  }
+
+  .standing-card.is-selected {
+    border-color: var(--p-cyan, #00e5ff);
+    background: rgba(0, 123, 255, 0.24);
+  }
+
+  .standing-rank {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 32px;
+    border-radius: 8px;
+    background: rgba(2, 7, 18, 0.65);
+    font-size: 0.82rem;
+    font-weight: 800;
+    color: var(--muted, #6ea8c4);
+  }
+
+  .standing-rank.is-gold {
+    color: #ffd978;
+  }
+
+  .standing-rank.is-silver {
+    color: #dbe6f5;
+  }
+
+  .standing-rank.is-bronze {
+    color: #f0b082;
+  }
+
+  .standing-rank.is-qualified {
+    color: var(--p-ice, #5af7ff);
+  }
+
+  .standing-main {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .standing-team-name {
+    font-size: 0.94rem;
+    font-weight: 700;
+    color: var(--p-text, #f4f8ff);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .standing-sub-metrics {
+    font-size: 0.77rem;
+    color: var(--muted, #6ea8c4);
+  }
+
+  .standing-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .standing-score {
+    font-size: 0.98rem;
+    font-weight: 800;
+    color: var(--p-ice, #5af7ff);
+    white-space: nowrap;
+  }
+
+  .standing-score small {
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: var(--muted, #6ea8c4);
+  }
+
+  .standing-chevron {
+    color: var(--muted, #6ea8c4);
+    font-size: 1.15rem;
+    line-height: 1;
+  }
+
+  .cutoff-divider {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 4px 0;
+    color: var(--p-ice, #5af7ff);
+    font-size: 0.74rem;
+    font-weight: 700;
+  }
+
+  .cutoff-divider::before,
+  .cutoff-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: rgba(0, 229, 255, 0.35);
+  }
+
+  @media (min-width: 720px) {
+    .standings-mobile-list {
+      display: none;
+    }
+  }
+
+  @media (max-width: 719px) {
+    .table-wrap {
+      display: none;
+    }
+  }
+
+  .round-summary-badge {
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(90, 247, 255, 0.16);
+    background: rgba(2, 7, 18, 0.6);
+    font-size: 0.72rem;
+    color: var(--p-ice, #5af7ff);
+  }
+
+  .filter-empty-state {
+    display: grid;
+    justify-items: start;
+    gap: 10px;
+    padding: 12px 0;
+    color: var(--muted, #6ea8c4);
+    font-size: 0.9rem;
+  }
+
+  .filter-empty-state p {
+    margin: 0;
+  }
+
+  .filter-reset-btn {
+    min-height: 44px;
+    padding: 0 16px;
+    border-radius: 10px;
+    border: 1px solid var(--p-cyan, #00e5ff);
+    background: rgba(0, 123, 255, 0.25);
+    color: var(--p-text, #f4f8ff);
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .screenshot-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+    gap: 12px;
+    margin-top: 6px;
+  }
+
+  .screenshot-item img {
+    width: 100%;
+    border-radius: 8px;
+    border: 1px solid rgba(123, 220, 255, 0.15);
+    transition: transform 0.15s;
+  }
+
+  .screenshot-item img:hover {
+    transform: scale(1.02);
+  }
+
+  .screenshot-caption {
+    color: var(--muted);
+    font-size: 0.72rem;
+    margin: 4px 0 0 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .refresh-button svg.is-spinning {
+      animation: none;
+    }
+
+    .dock-tab,
+    .screenshot-item img {
+      transition: none;
+    }
+  }
 </style>

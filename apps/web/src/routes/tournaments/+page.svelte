@@ -1,32 +1,45 @@
 <script lang="ts">
   import { browser } from "$app/environment";
   import { goto, preloadData } from "$app/navigation";
+  import { page } from "$app/stores";
+
+  type TournamentEvent = {
+    id: number;
+    slug?: string;
+    code: string;
+    name: string;
+    format: string;
+    eventMode?: string;
+    playoffFormat?: string;
+    regularSeasonFormat?: string;
+    totalTeams: number;
+    totalRounds: number;
+    eventDate: string;
+    status: string;
+    createdByTelegramUserId: string;
+  };
 
   export let data: {
-    events: Array<{
-      id: number;
-      slug?: string;
-      code: string;
-      name: string;
-      format: string;
-      eventMode?: string;
-      playoffFormat?: string;
-      regularSeasonFormat?: string;
-      totalTeams: number;
-      totalRounds: number;
-      eventDate: string;
-      status: string;
-      createdByTelegramUserId: string;
-    }>;
+    events: TournamentEvent[];
   };
 
   let searchQuery = "";
-  let statusFilter = "all";
-  let modeFilter = "all";
+  let statusFilter: "all" | "ongoing" | "completed" = "all";
+  let modeFilter: "all" | "regular_season" | "playoffs" = "all";
   let openingEventId: number | null = null;
   const prefetchedTournamentUrls = new Set<string>();
-  const entrySource =
-    browser && typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("entry") : null;
+
+  const rulebooks = [
+    { href: "/tournaments/regular-season-round-robin-rules", label: "Round Robin", badge: "RR" },
+    { href: "/tournaments/regular-season-double-round-robin-rules", label: "Double Round Robin", badge: "DRR" },
+    { href: "/tournaments/regular-season-five-round-rules", label: "5-Round Season", badge: "5R" },
+    { href: "/tournaments/regular-season-custom-round-rules", label: "Custom Round", badge: "CR" },
+    { href: "/tournaments/regular-season-swiss-stage-rules", label: "Swiss Stage", badge: "SW" },
+    { href: "/tournaments/playoffs-single-elimination-rules", label: "Single Elimination", badge: "SE" },
+    { href: "/tournaments/playoffs-double-elimination-rules", label: "Double Elimination", badge: "DE" }
+  ];
+
+  $: entrySource = $page.url.searchParams.get("entry");
 
   function eventDetailHref(event: { id: number; slug?: string }) {
     const baseHref = `/tournaments/${event.slug || event.id}`;
@@ -52,7 +65,7 @@
   }
 
   function statusLabel(status: string) {
-    if (status === "ongoing") return "Ongoing";
+    if (status === "ongoing") return "Live";
     if (status === "completed" || status === "complete") return "Completed";
     if (status === "opening") return "Opening";
     return status.charAt(0).toUpperCase() + status.slice(1);
@@ -71,18 +84,28 @@
     return value.replace(/_/g, " ");
   }
 
-  function formatEventLabel(event: { eventMode?: string; playoffFormat?: string; regularSeasonFormat?: string; format: string }) {
+  function formatEventLabel(event: {
+    eventMode?: string;
+    playoffFormat?: string;
+    regularSeasonFormat?: string;
+    format: string;
+  }) {
     const mode = event.eventMode ?? event.format;
     if (mode === "playoffs" && event.playoffFormat) {
-      return `Playoffs ${formatTournamentFormat(event.playoffFormat)}`;
+      return `Playoffs · ${formatTournamentFormat(event.playoffFormat)}`;
     }
     if (mode === "regular_season" && event.regularSeasonFormat) {
-      return `Regular Season ${formatTournamentFormat(event.regularSeasonFormat)}`;
+      return `Regular Season · ${formatTournamentFormat(event.regularSeasonFormat)}`;
     }
     return formatTournamentFormat(mode);
   }
 
-  function formatShortLabel(event: { eventMode?: string; playoffFormat?: string; regularSeasonFormat?: string; format: string }) {
+  function formatShortLabel(event: {
+    eventMode?: string;
+    playoffFormat?: string;
+    regularSeasonFormat?: string;
+    format: string;
+  }) {
     const mode = event.eventMode ?? event.format;
     if (mode === "playoffs") {
       if (event.playoffFormat === "single_elimination") return "SE";
@@ -105,34 +128,44 @@
     return mode.replace(/_/g, " ").slice(0, 3).toUpperCase();
   }
 
+  function eventTimestamp(value: string) {
+    const ts = new Date(value).getTime();
+    return Number.isNaN(ts) ? 0 : ts;
+  }
+
+  $: ongoingCount = data.events.filter((e) => e.status === "ongoing").length;
+  $: completedCount = data.events.filter((e) => e.status === "completed" || e.status === "complete").length;
+
   $: normalizedQuery = searchQuery.trim().toLowerCase();
-  $: filteredEvents = data.events.filter((event) => {
-    const matchesStatus = statusFilter === "all" || event.status === statusFilter;
-    const matchesMode = modeFilter === "all" || (event.eventMode ?? event.format) === modeFilter;
-    const haystack = `${event.name} ${event.code}`.toLowerCase();
-    const matchesQuery = !normalizedQuery || haystack.includes(normalizedQuery);
-    return matchesStatus && matchesMode && matchesQuery;
-  });
-  $: groupedEvents = filteredEvents.reduce<
-    Array<{
-      managedBy: string;
-      events: typeof filteredEvents;
-    }>
-  >((groups, event) => {
-    const existingGroup = groups.find((group) => group.managedBy === event.createdByTelegramUserId);
-
-    if (existingGroup) {
-      existingGroup.events.push(event);
-      return groups;
-    }
-
-    groups.push({
-      managedBy: event.createdByTelegramUserId,
-      events: [event]
+  $: filteredEvents = data.events
+    .filter((event) => {
+      const matchesStatus =
+        statusFilter === "all" ||
+        (statusFilter === "completed"
+          ? event.status === "completed" || event.status === "complete"
+          : event.status === statusFilter);
+      const matchesMode = modeFilter === "all" || (event.eventMode ?? event.format) === modeFilter;
+      const haystack = `${event.name} ${event.code} ${formatEventLabel(event)}`.toLowerCase();
+      const matchesQuery = !normalizedQuery || haystack.includes(normalizedQuery);
+      return matchesStatus && matchesMode && matchesQuery;
+    })
+    .slice()
+    .sort((a, b) => {
+      const aLive = a.status === "ongoing" ? 0 : 1;
+      const bLive = b.status === "ongoing" ? 0 : 1;
+      if (aLive !== bLive) return aLive - bLive;
+      return eventTimestamp(b.eventDate) - eventTimestamp(a.eventDate);
     });
 
-    return groups;
-  }, []);
+  $: liveEvents = filteredEvents.filter((e) => e.status === "ongoing");
+  $: finishedEvents = filteredEvents.filter((e) => e.status !== "ongoing");
+  $: showStatusSections = liveEvents.length > 0 && finishedEvents.length > 0;
+
+  function resetFilters() {
+    searchQuery = "";
+    statusFilter = "all";
+    modeFilter = "all";
+  }
 
   async function openTournament(event: { id: number; slug?: string }) {
     if (openingEventId !== null) return;
@@ -182,402 +215,806 @@
 </script>
 
 <section class="tournament-page">
-  <header class="hero">
-    <h1 class="page-title">Tournament</h1>
-    <p class="page-subtitle">Tournament schedules, brackets, and standings. <a class="tutorial-link" href="/tournaments/tutorial">View bot tutorial</a></p>
+  <header class="page-head">
+    <div class="head-top">
+      <div class="head-copy">
+        <h1 class="page-title">Tournaments</h1>
+        <p class="page-subtitle">Live brackets, standings & match schedules</p>
+      </div>
+      {#if ongoingCount > 0 || completedCount > 0}
+        <div class="head-counts">
+          {#if ongoingCount > 0}
+            <span class="count-pill is-live">
+              <span class="live-dot" aria-hidden="true"></span>
+              {ongoingCount} Live
+            </span>
+          {/if}
+          {#if completedCount > 0}
+            <span class="count-pill">{completedCount} Completed</span>
+          {/if}
+        </div>
+      {/if}
+    </div>
   </header>
 
   {#if data.events.length === 0}
     <section class="empty-panel">
-      <p class="empty-copy">No events are available yet.</p>
+      <p class="empty-copy">No tournaments available yet.</p>
+      <p class="empty-hint">Events will appear here once a league or bracket goes live.</p>
     </section>
   {:else}
-    <section class="toolbar-panel toolbar-sticky">
-      <div class="toolbar">
-        <label class="field">
-          <span>Search Event</span>
+    <div class="mobile-dock">
+      <div class="search-row">
+        <label class="search-wrap" aria-label="Search tournaments">
+          <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="M20 20l-3.5-3.5" />
+          </svg>
           <input
-            type="text"
+            class="search-input"
+            type="search"
             bind:value={searchQuery}
-            placeholder="Search by name or code"
+            placeholder="Search tournament or code..."
           />
         </label>
-
-        <label class="field">
-          <span>Status</span>
-          <select bind:value={statusFilter}>
-            <option value="all">All</option>
-            <option value="ongoing">Ongoing</option>
-            <option value="completed">Completed</option>
-          </select>
-        </label>
-
-        <label class="field">
-          <span>Mode</span>
-          <select bind:value={modeFilter}>
-            <option value="all">All</option>
-            <option value="regular_season">Regular Season</option>
-            <option value="playoffs">Playoffs</option>
-          </select>
-        </label>
+        {#if searchQuery}
+          <button type="button" class="clear-btn" aria-label="Clear search" on:click={() => (searchQuery = "")}>
+            ✕
+          </button>
+        {/if}
       </div>
-    </section>
+
+      <div class="filter-strip" role="group" aria-label="Filter tournaments">
+        <button
+          type="button"
+          class="filter-pill"
+          class:is-active={statusFilter === "all"}
+          on:click={() => (statusFilter = "all")}
+        >
+          All
+        </button>
+        <button
+          type="button"
+          class="filter-pill"
+          class:is-active={statusFilter === "ongoing"}
+          on:click={() => (statusFilter = "ongoing")}
+        >
+          Ongoing
+        </button>
+        <button
+          type="button"
+          class="filter-pill"
+          class:is-active={statusFilter === "completed"}
+          on:click={() => (statusFilter = "completed")}
+        >
+          Completed
+        </button>
+
+        <span class="strip-divider" aria-hidden="true"></span>
+
+        <button
+          type="button"
+          class="filter-pill"
+          class:is-active={modeFilter === "all"}
+          on:click={() => (modeFilter = "all")}
+        >
+          All Modes
+        </button>
+        <button
+          type="button"
+          class="filter-pill"
+          class:is-active={modeFilter === "regular_season"}
+          on:click={() => (modeFilter = "regular_season")}
+        >
+          Regular Season
+        </button>
+        <button
+          type="button"
+          class="filter-pill"
+          class:is-active={modeFilter === "playoffs"}
+          on:click={() => (modeFilter = "playoffs")}
+        >
+          Playoffs
+        </button>
+      </div>
+    </div>
 
     {#if filteredEvents.length === 0}
       <section class="empty-panel">
-        <p class="empty-copy">No tournaments found.</p>
-        <p class="empty-hint">Try adjusting the search or filters.</p>
+        <p class="empty-copy">No matching tournaments found.</p>
+        <p class="empty-hint">Try clearing your search or switching status filters.</p>
+        <button type="button" class="reset-btn" on:click={resetFilters}>Reset Filters</button>
       </section>
     {:else}
-      <div class="event-list">
-        {#each groupedEvents as group}
-          <section class="event-group">
-              <header class="event-group-header">
-                <h2 class="event-group-title">Managed by {group.managedBy}</h2>
-                <span class="event-group-count">{group.events.length}</span>
-              </header>
-
-            <div class="event-group-list">
-              {#each group.events as event}
+      <div class="feed-sections">
+        {#if showStatusSections}
+          <div class="section-group">
+            <div class="section-bar">
+              <h2 class="section-heading">Live Now</h2>
+              <span class="section-badge">{liveEvents.length}</span>
+            </div>
+            <div class="card-feed">
+              {#each liveEvents as event (event.id)}
                 <a
-                  class:event-row-loading={openingEventId === event.id}
-                  class="event-row"
+                  class="event-card"
+                  class:is-loading={openingEventId === event.id}
                   href={eventDetailHref(event)}
                   data-sveltekit-preload-data="tap"
                   use:prefetchOnVisible
                   aria-busy={openingEventId === event.id}
                   on:click|preventDefault={() => openTournament(event)}
                 >
-                  <div class="event-row-main">
-                    <h2 class="event-name">{event.name}</h2>
-                  <p class="event-meta">
-                      {formatDate(event.eventDate)} · {event.totalTeams}T · {event.totalRounds}R · {formatShortLabel(event)}
-                    </p>
+                  <div class="card-top">
+                    <div class="card-badges">
+                      <span class={`status-pill ${statusTone(event.status)}`}>
+                        {#if event.status === "ongoing"}
+                          <span class="live-dot" aria-hidden="true"></span>
+                        {/if}
+                        {statusLabel(event.status)}
+                      </span>
+                      <span class="format-badge">{formatShortLabel(event)}</span>
+                    </div>
+                    <span class="event-date">{formatDate(event.eventDate)}</span>
                   </div>
-                  <div class="event-row-side">
-                    {#if openingEventId === event.id}
-                      <span class="opening-label">Opening…</span>
-                    {:else}
-                      <span class={`status-pill ${statusTone(event.status)}`}>{statusLabel(event.status)}</span>
-                    {/if}
+
+                  <h3 class="event-title">{event.name}</h3>
+
+                  <div class="event-chips">
+                    <span class="meta-chip">{event.totalTeams} Teams</span>
+                    <span class="meta-chip">{event.totalRounds} Rounds</span>
+                    <span class="meta-chip is-muted">{formatEventLabel(event)}</span>
+                  </div>
+
+                  <div class="card-cta">
+                    <span>{openingEventId === event.id ? "Opening..." : "Open Standings & Schedule"}</span>
+                    <span aria-hidden="true">→</span>
                   </div>
                 </a>
               {/each}
             </div>
-          </section>
-        {/each}
+          </div>
+
+          <div class="section-group">
+            <div class="section-bar">
+              <h2 class="section-heading">Completed</h2>
+              <span class="section-badge">{finishedEvents.length}</span>
+            </div>
+            <div class="card-feed">
+              {#each finishedEvents as event (event.id)}
+                <a
+                  class="event-card"
+                  class:is-loading={openingEventId === event.id}
+                  href={eventDetailHref(event)}
+                  data-sveltekit-preload-data="tap"
+                  use:prefetchOnVisible
+                  aria-busy={openingEventId === event.id}
+                  on:click|preventDefault={() => openTournament(event)}
+                >
+                  <div class="card-top">
+                    <div class="card-badges">
+                      <span class={`status-pill ${statusTone(event.status)}`}>
+                        {statusLabel(event.status)}
+                      </span>
+                      <span class="format-badge">{formatShortLabel(event)}</span>
+                    </div>
+                    <span class="event-date">{formatDate(event.eventDate)}</span>
+                  </div>
+
+                  <h3 class="event-title">{event.name}</h3>
+
+                  <div class="event-chips">
+                    <span class="meta-chip">{event.totalTeams} Teams</span>
+                    <span class="meta-chip">{event.totalRounds} Rounds</span>
+                    <span class="meta-chip is-muted">{formatEventLabel(event)}</span>
+                  </div>
+
+                  <div class="card-cta">
+                    <span>{openingEventId === event.id ? "Opening..." : "Open Standings & Schedule"}</span>
+                    <span aria-hidden="true">→</span>
+                  </div>
+                </a>
+              {/each}
+            </div>
+          </div>
+        {:else}
+          <div class="card-feed">
+            {#each filteredEvents as event (event.id)}
+              <a
+                class="event-card"
+                class:is-loading={openingEventId === event.id}
+                href={eventDetailHref(event)}
+                data-sveltekit-preload-data="tap"
+                use:prefetchOnVisible
+                aria-busy={openingEventId === event.id}
+                on:click|preventDefault={() => openTournament(event)}
+              >
+                <div class="card-top">
+                  <div class="card-badges">
+                    <span class={`status-pill ${statusTone(event.status)}`}>
+                      {#if event.status === "ongoing"}
+                        <span class="live-dot" aria-hidden="true"></span>
+                      {/if}
+                      {statusLabel(event.status)}
+                    </span>
+                    <span class="format-badge">{formatShortLabel(event)}</span>
+                  </div>
+                  <span class="event-date">{formatDate(event.eventDate)}</span>
+                </div>
+
+                <h3 class="event-title">{event.name}</h3>
+
+                <div class="event-chips">
+                  <span class="meta-chip">{event.totalTeams} Teams</span>
+                  <span class="meta-chip">{event.totalRounds} Rounds</span>
+                  <span class="meta-chip is-muted">{formatEventLabel(event)}</span>
+                </div>
+
+                <div class="card-cta">
+                  <span>{openingEventId === event.id ? "Opening..." : "Open Standings & Schedule"}</span>
+                  <span aria-hidden="true">→</span>
+                </div>
+              </a>
+            {/each}
+          </div>
+        {/if}
       </div>
     {/if}
   {/if}
+
+  <footer class="guides-footer">
+    <a class="tutorial-card" href="/tournaments/tutorial">
+      <div class="tutorial-copy">
+        <strong>Bot Setup Tutorial</strong>
+        <span>Run your own MLBB tournament directly from Telegram</span>
+      </div>
+      <span class="tutorial-arrow" aria-hidden="true">→</span>
+    </a>
+
+    <details class="rules-drawer">
+      <summary class="rules-summary">
+        <span>Format Rulebooks ({rulebooks.length})</span>
+        <span class="rules-chevron" aria-hidden="true">▾</span>
+      </summary>
+      <div class="rules-list">
+        {#each rulebooks as rule}
+          <a class="rule-link" href={rule.href}>
+            <span class="rule-badge">{rule.badge}</span>
+            <span class="rule-name">{rule.label}</span>
+            <span class="rule-go" aria-hidden="true">→</span>
+          </a>
+        {/each}
+      </div>
+    </details>
+  </footer>
 </section>
 
 <style>
   .tournament-page {
     display: grid;
-    gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    width: 100%;
+    max-width: 100%;
   }
 
-  .format-guide-panel {
-    border: 1px solid rgba(123, 220, 255, 0.14);
-    border-radius: 16px;
-    background: rgba(9, 18, 34, 0.6);
-    padding: 16px;
-    display: grid;
-    gap: 12px;
-  }
-
-  .format-guide-title {
-    margin: 0;
-    font-size: 0.95rem;
-    color: var(--muted);
-    font-weight: 600;
-  }
-
-  .format-guide-list {
-    display: grid;
-    gap: 8px;
-  }
-
-  .format-guide-item {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 10px 12px;
-    border-radius: 10px;
-    border: 1px solid rgba(123, 220, 255, 0.1);
-    background: rgba(255, 255, 255, 0.03);
-    text-decoration: none;
-    color: var(--text);
-    transition: border-color 160ms ease-out, background 160ms ease-out;
-  }
-
-  .format-guide-item:hover {
-    border-color: rgba(123, 220, 255, 0.24);
-    background: rgba(12, 24, 46, 0.7);
-  }
-
-  .format-guide-name {
-    font-size: 0.9rem;
-    font-weight: 600;
-    flex-shrink: 0;
-  }
-
-  .format-guide-desc {
-    color: var(--muted);
-    font-size: 0.82rem;
-    text-align: right;
-  }
-
-  @media (max-width: 540px) {
-    .format-guide-item {
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 4px;
-    }
-
-    .format-guide-desc {
-      text-align: left;
-    }
-  }
-
-  .hero {
-    display: grid;
-    gap: 8px;
-  }
-
-  .hero > * {
-    margin: 0;
-  }
-
-  .toolbar-panel,
-  .empty-panel {
-    border: 1px solid rgba(123, 220, 255, 0.14);
-    border-radius: 16px;
-    background: rgba(9, 18, 34, 0.6);
-    padding: 16px;
-  }
-
-  .toolbar-sticky {
-    position: sticky;
-    top: 8px;
-    z-index: 20;
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-  }
-
-  .toolbar {
-    display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(150px, 1fr) minmax(150px, 1fr);
-    gap: 12px;
-  }
-
-  .field {
-    display: grid;
-    gap: 8px;
-  }
-
-  .field span {
-    color: var(--muted);
-    font-size: 0.9rem;
-  }
-
-  .field input,
-  .field select {
-    min-height: 44px;
-    border-radius: 12px;
-    border: 1px solid rgba(123, 220, 255, 0.16);
-    background: rgba(8, 17, 31, 0.72);
-    color: var(--text);
-    padding: 0 14px;
-  }
-
-  .event-list {
-    display: grid;
-    gap: 12px;
-  }
-
-  .event-group {
-    display: grid;
-    gap: 8px;
-  }
-
-  .event-group-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 0 4px;
-  }
-
-  .event-group-title,
-  .event-group-count {
-    margin: 0;
-  }
-
-  .event-group-title {
-    font-size: 0.78rem;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: rgba(180, 200, 230, 0.6);
-  }
-
-  .event-group-count {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 22px;
-    padding: 1px 7px;
-    border-radius: 999px;
-    background: rgba(123, 220, 255, 0.1);
-    border: 1px solid rgba(123, 220, 255, 0.18);
-    color: rgba(180, 215, 255, 0.7);
-    font-size: 0.72rem;
-    font-weight: 700;
-  }
-
-  .event-group-list {
+  .page-head {
     display: grid;
     gap: 6px;
   }
 
-  .event-row {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 2px 12px;
-    align-items: start;
-    padding: 9px 14px 9px 16px;
-    border-radius: 12px;
-    border: 1px solid rgba(123, 220, 255, 0.12);
-    background: rgba(9, 18, 34, 0.48);
-    box-shadow: inset 3px 0 0 rgba(74, 158, 255, 0.18);
-    text-decoration: none;
-    color: var(--text);
-    cursor: pointer;
-    transition: border-color 160ms ease, background 160ms ease,
-                transform 160ms ease, box-shadow 160ms ease;
+  .head-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 10px;
   }
 
-  .event-row:hover {
-    border-color: rgba(123, 220, 255, 0.3);
-    background: rgba(12, 24, 46, 0.78);
-    transform: translateY(-1px) scale(1.005);
-    box-shadow: inset 3px 0 0 rgba(48, 221, 255, 0.45),
-                0 4px 18px rgba(48, 221, 255, 0.07),
-                0 0 0 1px rgba(123, 220, 255, 0.16);
-  }
-
-  .event-row:active {
-    transform: scale(0.99);
-    box-shadow: inset 3px 0 0 rgba(48, 221, 255, 0.3);
-  }
-
-  .event-row-loading {
-    pointer-events: none;
-    opacity: 0.78;
-  }
-
-  .event-row-main {
-    min-width: 0;
+  .head-copy {
     display: grid;
     gap: 4px;
   }
 
-  .event-name,
-  .event-meta {
+  .page-title {
     margin: 0;
+    font-size: clamp(1.5rem, 4vw, 2rem);
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: var(--p-text, #f4f8ff);
   }
 
-  .event-name {
+  .page-subtitle {
+    margin: 0;
+    color: var(--muted, #6ea8c4);
+    font-size: 0.92rem;
+    line-height: 1.4;
+  }
+
+  .head-counts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .count-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(90, 247, 255, 0.2);
+    background: rgba(6, 23, 46, 0.85);
+    color: var(--p-text, #f4f8ff);
+    font-size: 0.78rem;
+    font-weight: 600;
+  }
+
+  .count-pill.is-live {
+    border-color: rgba(0, 229, 255, 0.35);
+    color: var(--p-ice, #5af7ff);
+  }
+
+  .live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #22d3ee;
+    flex-shrink: 0;
+  }
+
+  .mobile-dock {
+    position: sticky;
+    top: 57px;
+    z-index: 30;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    width: 100%;
+    max-width: 100%;
+    padding: 10px 12px;
+    border-radius: 16px;
+    border: 1px solid rgba(90, 247, 255, 0.18);
+    background: rgba(2, 7, 18, 0.9);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+
+  @media (min-width: 960px) {
+    .mobile-dock {
+      top: 12px;
+    }
+  }
+
+  .search-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .search-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: 12px;
+    border: 1px solid rgba(90, 247, 255, 0.2);
+    background: rgba(6, 23, 46, 0.8);
+    color: var(--muted, #6ea8c4);
+  }
+
+  .search-wrap:focus-within {
+    border-color: var(--p-cyan, #00e5ff);
+  }
+
+  .search-icon {
+    flex-shrink: 0;
+    opacity: 0.85;
+  }
+
+  .search-input {
+    width: 100%;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--p-text, #f4f8ff);
+    font-size: 16px;
+    line-height: 1.3;
+    outline: none;
+  }
+
+  .search-input::placeholder {
+    color: var(--muted, #6ea8c4);
+    opacity: 0.85;
+  }
+
+  .clear-btn {
+    flex-shrink: 0;
+    min-width: 44px;
+    min-height: 44px;
+    border-radius: 12px;
+    border: 1px solid rgba(90, 247, 255, 0.2);
+    background: rgba(6, 23, 46, 0.85);
+    color: var(--p-text, #f4f8ff);
+    font-size: 0.95rem;
+    cursor: pointer;
+  }
+
+  .filter-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+
+  .filter-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  .filter-pill {
+    flex-shrink: 0;
+    min-height: 36px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(90, 247, 255, 0.16);
+    background: rgba(6, 23, 46, 0.68);
+    color: var(--muted, #6ea8c4);
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+
+  .filter-pill.is-active {
+    background: rgba(0, 123, 255, 0.26);
+    border-color: var(--p-cyan, #00e5ff);
+    color: var(--p-text, #f4f8ff);
+  }
+
+  .strip-divider {
+    flex-shrink: 0;
+    width: 1px;
+    height: 18px;
+    background: rgba(90, 247, 255, 0.2);
+    margin: 0 2px;
+  }
+
+  .feed-sections {
+    display: grid;
+    gap: 18px;
+  }
+
+  .section-group {
+    display: grid;
+    gap: 10px;
+  }
+
+  .section-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 2px;
+  }
+
+  .section-heading {
+    margin: 0;
     font-size: 0.95rem;
     font-weight: 700;
-    line-height: 1.25;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    color: var(--p-ice, #5af7ff);
   }
 
-  .event-meta,
-  .empty-copy {
-    color: var(--muted);
-    font-size: 0.8rem;
-    line-height: 1.3;
-  }
-
-  .empty-hint {
-    color: rgba(160, 180, 210, 0.45);
+  .section-badge {
     font-size: 0.78rem;
-    margin: 4px 0 0;
+    font-weight: 700;
+    color: var(--muted, #6ea8c4);
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid rgba(90, 247, 255, 0.16);
+    background: rgba(6, 23, 46, 0.65);
   }
 
-  .event-row-side {
+  .card-feed {
+    display: grid;
+    gap: 12px;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  }
+
+  .event-card {
+    display: grid;
+    gap: 12px;
+    padding: 16px;
+    border-radius: 16px;
+    border: 1px solid rgba(90, 247, 255, 0.16);
+    background: rgba(6, 23, 46, 0.72);
+    text-decoration: none;
+    color: var(--p-text, #f4f8ff);
+    transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease;
+  }
+
+  .event-card:hover {
+    border-color: rgba(0, 229, 255, 0.48);
+    background: rgba(6, 23, 46, 0.92);
+    transform: translateY(-1px);
+  }
+
+  .event-card.is-loading {
+    opacity: 0.72;
+  }
+
+  .card-top {
     display: flex;
-    align-items: flex-start;
-    justify-content: flex-end;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .card-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
   }
 
   .status-pill {
-    padding: 3px 9px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
     border-radius: 999px;
     font-size: 0.75rem;
     font-weight: 700;
-    white-space: nowrap;
-    border: 1px solid transparent;
-  }
-
-  .status-pill.is-opening {
-    color: rgba(0, 229, 255, 0.9);
-    background: rgba(0, 229, 255, 0.06);
-    border-color: rgba(0, 229, 255, 0.32);
+    border: 1px solid rgba(90, 247, 255, 0.22);
+    background: rgba(2, 7, 18, 0.7);
+    color: var(--muted, #6ea8c4);
   }
 
   .status-pill.is-ongoing {
-    color: #30ddff;
-    background: rgba(18, 78, 118, 0.38);
-    border-color: rgba(48, 221, 255, 0.38);
-    box-shadow: 0 0 6px rgba(48, 221, 255, 0.12);
-  }
-
-  .status-pill.is-ongoing::before {
-    content: "●";
-    font-size: 0.55em;
-    margin-right: 4px;
-    vertical-align: middle;
-    animation: pulse-dot 1.6s ease-in-out infinite;
-  }
-
-  @keyframes pulse-dot {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.3; }
+    border-color: rgba(0, 229, 255, 0.45);
+    background: rgba(0, 123, 255, 0.2);
+    color: var(--p-ice, #5af7ff);
   }
 
   .status-pill.is-completed {
-    color: rgba(138, 194, 255, 0.88);
-    background: rgba(22, 52, 96, 0.42);
-    border-color: rgba(100, 165, 255, 0.22);
+    color: #9dc5da;
   }
 
-  .status-pill.is-default {
-    color: rgba(172, 190, 215, 0.72);
-    background: rgba(22, 32, 52, 0.52);
-    border-color: rgba(140, 165, 200, 0.18);
+  .status-pill.is-opening {
+    border-color: rgba(90, 247, 255, 0.35);
+    color: var(--p-text, #f4f8ff);
   }
 
-  .opening-label {
-    color: #9ee7ff;
+  .format-badge {
+    padding: 4px 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(90, 247, 255, 0.16);
+    background: rgba(2, 7, 18, 0.65);
+    color: var(--p-text, #f4f8ff);
+    font-size: 0.74rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+
+  .event-date {
+    font-size: 0.8rem;
+    color: var(--muted, #6ea8c4);
+    white-space: nowrap;
+  }
+
+  .event-title {
+    margin: 0;
+    font-size: 1.15rem;
+    font-weight: 700;
+    line-height: 1.3;
+    color: var(--p-text, #f4f8ff);
+  }
+
+  .event-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .meta-chip {
+    padding: 4px 9px;
+    border-radius: 8px;
+    background: rgba(2, 7, 18, 0.6);
+    border: 1px solid rgba(90, 247, 255, 0.12);
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--p-text, #f4f8ff);
+  }
+
+  .meta-chip.is-muted {
+    color: var(--muted, #6ea8c4);
+  }
+
+  .card-cta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 10px;
+    border-top: 1px solid rgba(90, 247, 255, 0.12);
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: var(--p-ice, #5af7ff);
+  }
+
+  .empty-panel {
+    display: grid;
+    justify-items: start;
+    gap: 8px;
+    padding: 20px 16px;
+    border-radius: 16px;
+    border: 1px solid rgba(90, 247, 255, 0.16);
+    background: rgba(6, 23, 46, 0.65);
+  }
+
+  .empty-copy {
+    margin: 0;
+    font-weight: 700;
+    color: var(--p-text, #f4f8ff);
+  }
+
+  .empty-hint {
+    margin: 0;
+    font-size: 0.88rem;
+    color: var(--muted, #6ea8c4);
+  }
+
+  .reset-btn {
+    min-height: 44px;
+    padding: 0 16px;
+    border-radius: 10px;
+    border: 1px solid var(--p-cyan, #00e5ff);
+    background: rgba(0, 123, 255, 0.25);
+    color: var(--p-text, #f4f8ff);
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .guides-footer {
+    display: grid;
+    gap: 10px;
+    margin-top: 4px;
+  }
+
+  .tutorial-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 56px;
+    padding: 12px 16px;
+    border-radius: 14px;
+    border: 1px solid rgba(90, 247, 255, 0.18);
+    background: rgba(6, 23, 46, 0.68);
+    color: var(--p-text, #f4f8ff);
+    text-decoration: none;
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+
+  .tutorial-card:hover {
+    border-color: rgba(0, 229, 255, 0.45);
+    background: rgba(6, 23, 46, 0.9);
+  }
+
+  .tutorial-copy {
+    display: grid;
+    gap: 2px;
+  }
+
+  .tutorial-copy strong {
+    font-size: 0.94rem;
+    color: var(--p-ice, #5af7ff);
+  }
+
+  .tutorial-copy span {
     font-size: 0.82rem;
+    color: var(--muted, #6ea8c4);
+  }
+
+  .tutorial-arrow {
+    font-size: 1.05rem;
+    color: var(--p-ice, #5af7ff);
+    flex-shrink: 0;
+  }
+
+  .rules-drawer {
+    border-radius: 14px;
+    border: 1px solid rgba(90, 247, 255, 0.14);
+    background: rgba(6, 23, 46, 0.56);
+    overflow: hidden;
+  }
+
+  .rules-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 48px;
+    padding: 0 16px;
+    color: var(--p-text, #f4f8ff);
+    font-size: 0.9rem;
+    font-weight: 700;
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .rules-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .rules-drawer[open] .rules-chevron {
+    transform: rotate(180deg);
+  }
+
+  .rules-chevron {
+    color: var(--muted, #6ea8c4);
+    transition: transform 150ms ease;
+  }
+
+  .rules-list {
+    display: grid;
+    gap: 6px;
+    padding: 0 12px 12px;
+  }
+
+  .rule-link {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(90, 247, 255, 0.12);
+    background: rgba(2, 7, 18, 0.55);
+    color: var(--p-text, #f4f8ff);
+    text-decoration: none;
+    font-size: 0.86rem;
+    font-weight: 600;
+  }
+
+  .rule-link:hover {
+    border-color: rgba(0, 229, 255, 0.38);
+  }
+
+  .rule-badge {
+    min-width: 34px;
+    text-align: center;
+    padding: 3px 6px;
+    border-radius: 6px;
+    background: rgba(0, 123, 255, 0.22);
+    color: var(--p-ice, #5af7ff);
+    font-size: 0.72rem;
     font-weight: 700;
   }
 
-  @media (max-width: 720px) {
-    .tutorial-link {
-      display: inline;
-      margin-left: 0;
+  .rule-name {
+    flex: 1 1 auto;
+  }
+
+  .rule-go {
+    color: var(--muted, #6ea8c4);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .filter-pill,
+    .event-card,
+    .tutorial-card,
+    .rules-chevron {
+      transition: none;
     }
 
-    .toolbar {
-      grid-template-columns: 1fr;
+    .event-card:hover {
+      transform: none;
     }
   }
 </style>
