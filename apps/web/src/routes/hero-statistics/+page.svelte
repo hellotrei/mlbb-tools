@@ -3,6 +3,7 @@
   import { page } from "$app/stores";
   import { onMount } from "svelte";
   import { HeroAvatar, Skeleton } from "@mlbb/ui";
+  import HeroBuildPanel from "$lib/components/HeroBuildPanel.svelte";
   import { LANES, ROLES, heroRoles, laneLabel, roleLabel, type HeroLite } from "$lib/options";
   import {
     engine,
@@ -715,6 +716,8 @@
                   {/each}
                 </div>
               {/if}
+
+              <HeroBuildPanel mlid={row.mlid} heroName={row.name} />
 
               <div class="drawer-actions">
                 <a class="drawer-link" href={`/hero-tier?hero=${row.mlid}`}>Arena Tier</a>

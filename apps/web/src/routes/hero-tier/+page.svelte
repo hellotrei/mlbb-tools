@@ -3,6 +3,7 @@
   import { page } from "$app/stores";
   import { onMount } from "svelte";
   import { HeroAvatar, Skeleton } from "@mlbb/ui";
+  import HeroBuildPanel from "$lib/components/HeroBuildPanel.svelte";
   import {
     LANES,
     ROLES,
@@ -737,6 +738,8 @@
                         <p>{item.insight.synergy}</p>
                       </div>
                     </div>
+
+                    <HeroBuildPanel mlid={item.mlid} heroName={item.hero.name} />
 
                     <div class="drawer-actions">
                       <a class="drawer-link" href={`/hero-statistics?hero=${item.mlid}`}>Stats</a>

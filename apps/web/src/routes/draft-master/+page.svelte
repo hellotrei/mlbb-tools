@@ -10,6 +10,7 @@
     type DraftLane
   } from "@mlbb/shared";
   import { HeroAvatar, Skeleton } from "@mlbb/ui";
+  import HeroBuildPanel from "$lib/components/HeroBuildPanel.svelte";
   import { apiUrl } from "$lib/api";
   import { comfortPool, hydrateComfortPool, toggleComfortHero } from "$lib/comfort-pool";
   import { getDraftCache, setDraftCache } from "$lib/draft-cache";
@@ -1826,6 +1827,8 @@
             </ul>
           {/if}
 
+          <HeroBuildPanel mlid={inspectedRec.mlid} heroName={heroName(inspectedRec.mlid)} compact={true} />
+
           <div class="sheet-footer">
             <div class="sheet-links">
               <button
@@ -2798,7 +2801,7 @@
     z-index: 2;
     width: 100%;
     max-width: 460px;
-    max-height: 82vh;
+    max-height: 85dvh;
     overflow-y: auto;
     border-radius: 18px;
     border: 1px solid rgba(0, 229, 255, 0.34);

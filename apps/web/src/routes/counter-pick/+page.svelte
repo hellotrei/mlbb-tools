@@ -3,6 +3,7 @@
   import { page } from "$app/stores";
   import { onMount } from "svelte";
   import { HeroAvatar, Skeleton } from "@mlbb/ui";
+  import HeroBuildPanel from "$lib/components/HeroBuildPanel.svelte";
   import { apiUrl } from "$lib/api";
   import { comfortPool, hydrateComfortPool, toggleComfortHero } from "$lib/comfort-pool";
   import {
@@ -896,6 +897,8 @@
                       </div>
                     {/each}
                   </div>
+
+                  <HeroBuildPanel mlid={item.hero.mlid} heroName={item.hero.name} />
 
                   <div class="drawer-footer">
                     {#if item.hero.specialities && item.hero.specialities.length > 0}

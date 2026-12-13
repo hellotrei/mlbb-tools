@@ -14,6 +14,7 @@ import { enqueueFollowUpJobs, enqueueIngestJobs } from "./pipeline.js";
 import { importHeroMeta } from "./services/meta.js";
 import { syncHeroRolePool } from "./services/role-pool.js";
 import { syncCommunityVotes } from "./jobs/sync-community-votes.js";
+import { syncHeroBuilds } from "./jobs/sync-hero-builds.js";
 
 loadEnv({ path: resolve(process.cwd(), "../../.env") });
 
@@ -84,6 +85,7 @@ async function bootstrap() {
   await importHeroMeta();
   await syncHeroRolePool();
   await syncCommunityVotes().catch((err) => console.warn("[worker] syncCommunityVotes failed at startup:", err));
+  await syncHeroBuilds().catch((err) => console.warn("[worker] syncHeroBuilds failed at startup:", err));
 
   await enqueueAll();
   cron.schedule(runtimeConfig.ingestCron, () => {
@@ -91,6 +93,9 @@ async function bootstrap() {
   });
   cron.schedule("0 * * * *", () => {
     void syncCommunityVotes().catch((err) => console.warn("[worker] syncCommunityVotes failed:", err));
+  });
+  cron.schedule("15 */6 * * *", () => {
+    void syncHeroBuilds().catch((err) => console.warn("[worker] syncHeroBuilds failed:", err));
   });
 }
 

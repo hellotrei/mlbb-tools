@@ -41,3 +41,50 @@ export interface TierResultRow {
   tier: Tier;
   score: number;
 }
+
+export interface ResolvedBuildItem {
+  id: string;
+  name: string;
+  type: string;
+  price: number;
+  imageUrl: string;
+}
+
+export interface ResolvedEmblemTalent {
+  tier: 1 | 2 | 3;
+  name: string;
+  imageUrl: string;
+  description?: string;
+}
+
+export interface HeroBuildVariant {
+  id: string;
+  source: "pro_consensus" | "pro_match" | "community";
+  badge: string;
+  label: string;
+  patchVersion: string;
+  isActivePatch: boolean;
+  sampleCount: number;
+  likesCount: number;
+  items: ResolvedBuildItem[];
+  situationalItems: ResolvedBuildItem[];
+  battleSpell: {
+    name: string;
+    imageUrl: string;
+    cooldown: number | null;
+  };
+  emblem: {
+    name: string;
+    imageUrl: string;
+    talents: ResolvedEmblemTalent[];
+  };
+  updatedAt: string;
+}
+
+export interface HeroBuildsPayload {
+  mlid: number;
+  heroName: string;
+  activePatch: string | null;
+  syncedAt: string | null;
+  variants: HeroBuildVariant[];
+}

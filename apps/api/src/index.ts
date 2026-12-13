@@ -25,7 +25,8 @@ import {
   statsQuerySchema,
   tierQuerySchema,
   type Tier,
-  type TierResultRow
+  type TierResultRow,
+  type HeroBuildsPayload
 } from "@mlbb/shared";
 import {
   db,
@@ -15076,6 +15077,39 @@ app.get("/heroes", async (c) => {
   const response = { items, total: items.length };
   await cacheSet(cacheKey, response, 1800);
   return c.json(response);
+});
+
+app.get("/heroes/:mlid/builds", async (c) => {
+  const mlid = Number(c.req.param("mlid"));
+  if (!Number.isInteger(mlid) || mlid <= 0) {
+    return c.json({ error: "Invalid hero mlid" }, 400);
+  }
+  setPublicCache(c, 300, 900);
+
+  const cached = await cacheGet<HeroBuildsPayload>(`hero:builds:v1:${mlid}`);
+  if (cached) return c.json(cached);
+
+  const [hero] = await db
+    .select({ name: heroes.name })
+    .from(heroes)
+    .where(eq(heroes.mlid, mlid))
+    .limit(1);
+
+  return c.json({
+    mlid,
+    heroName: hero?.name ?? "",
+    activePatch: null,
+    syncedAt: null,
+    variants: []
+  } satisfies HeroBuildsPayload);
+});
+
+app.get("/meta/builds-status", async (c) => {
+  setPublicCache(c, 120, 300);
+  return c.json(
+    (await cacheGet<Record<string, unknown>>("hero:builds:v1:meta")) ??
+      { syncedAt: null, coveredHeroes: 0, totalHeroes: 0 }
+  );
 });
 
 app.get("/heroes/:mlid", async (c) => {
