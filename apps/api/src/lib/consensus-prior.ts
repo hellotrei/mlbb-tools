@@ -2,6 +2,7 @@ import { cacheGet } from "./cache.js";
 import { TOURNAMENT_ENGINE_CONFIG } from "./tournament-engine-config.js";
 
 const COMMUNITY_VOTES_KEY = "community:votes";
+const COMMUNITY_FEEDBACK_KEY = "community:feedback:v1";
 const PRIOR_CACHE_TTL_MS = 5 * 60 * 1000;
 const NEUTRAL_SIGNAL = 0.5;
 
@@ -97,10 +98,15 @@ export function synergyPairKey(heroA: number, heroB: number): string {
   return heroA < heroB ? `${heroA}:${heroB}` : `${heroB}:${heroA}`;
 }
 
+export function invalidateConsensusPriorCache(): void {
+  priorCache = null;
+}
+
 async function buildConsensusPrior(): Promise<ConsensusPrior> {
   const engineConfigs = Object.values(TOURNAMENT_ENGINE_CONFIG);
-  const [votesPayload, ...datasetPayloads] = await Promise.all([
+  const [votesPayload, feedbackPayload, ...datasetPayloads] = await Promise.all([
     cacheGet<VotePair[]>(COMMUNITY_VOTES_KEY),
+    cacheGet<Record<string, { up?: number; down?: number }>>(COMMUNITY_FEEDBACK_KEY),
     ...engineConfigs.map((cfg) =>
       cacheGet<PersistedDatasetLite>(`tournament:${cfg.engineId}:dataset:v2`)
     )
@@ -175,6 +181,28 @@ async function buildConsensusPrior(): Promise<ConsensusPrior> {
     const nextCount = (bucket.counts.get(counterMlid) ?? 0) + 1;
     bucket.counts.set(counterMlid, nextCount);
     bucket.total += 1;
+    if (nextCount > bucket.maxCount) {
+      bucket.maxCount = nextCount;
+    }
+  }
+
+  for (const [pairKey, counts] of Object.entries(feedbackPayload ?? {})) {
+    const [enemyStr, counterStr] = pairKey.split(":");
+    const enemyMlid = Number(enemyStr);
+    const counterMlid = Number(counterStr);
+    const netBoost = Math.max(0, Number(counts?.up ?? 0) * 2 - Number(counts?.down ?? 0));
+    if (!Number.isFinite(enemyMlid) || !Number.isFinite(counterMlid) || enemyMlid <= 0 || counterMlid <= 0 || netBoost <= 0) {
+      continue;
+    }
+    totalCommunityVotes += netBoost;
+    let bucket = communityVotesByEnemy.get(enemyMlid);
+    if (!bucket) {
+      bucket = { total: 0, maxCount: 0, counts: new Map<number, number>() };
+      communityVotesByEnemy.set(enemyMlid, bucket);
+    }
+    const nextCount = (bucket.counts.get(counterMlid) ?? 0) + netBoost;
+    bucket.counts.set(counterMlid, nextCount);
+    bucket.total += netBoost;
     if (nextCount > bucket.maxCount) {
       bucket.maxCount = nextCount;
     }

@@ -47,6 +47,7 @@ import {
   eventSubscribers
 } from "@mlbb/db";
 import { cacheGet, cacheDel, cachePing, cacheSet, closeCache } from "./lib/cache";
+import { invalidateConsensusPriorCache, loadConsensusPrior } from "./lib/consensus-prior";
 import { stableHash } from "./lib/hash";
 import { analyzeM7Draft, getM7HeroCounters, getM7HeroList, getM7HeroProfile, getM7PostmatchIntelligence, getM7Status, matchupM7Draft } from "./lib/m7-engine";
 import { analyzeMplIdDraft, getMplIdHeroCounters, getMplIdHeroList, getMplIdHeroProfile, getMplIdPostmatchIntelligence, getMplIdStatus, matchupMplIdDraft } from "./lib/mpl-id-engine";
@@ -14704,6 +14705,176 @@ app.get("/meta/last-updated", zValidator("query", tierQuerySchema.pick({ timefra
   });
 });
 
+app.get("/meta/movers", async (c) => {
+  const timeframeRaw = c.req.query("timeframe") ?? "7d";
+  const rankScopeRaw = c.req.query("rank") ?? c.req.query("rankScope") ?? "mythic_glory";
+  const timeframe = ["1d", "3d", "7d", "15d", "30d"].includes(timeframeRaw) ? timeframeRaw : "7d";
+  const rankScope = ["all", "legend", "mythic", "mythic_glory", "mythic_immortal"].includes(rankScopeRaw)
+    ? rankScopeRaw
+    : "mythic_glory";
+
+  setPublicCache(c, 300, 900);
+  const cacheKey = `meta:movers:v1:${timeframe}:${rankScope}`;
+  const cached = await cacheGet<Record<string, unknown>>(cacheKey);
+  if (cached) {
+    return c.json(cached);
+  }
+
+  const [[latest], [baseline], heroRows, [tierRow]] = await Promise.all([
+    db
+      .select({ fetchedAt: heroStatsSnapshots.fetchedAt, data: heroStatsSnapshots.data })
+      .from(heroStatsSnapshots)
+      .where(and(eq(heroStatsSnapshots.timeframe, timeframe), eq(heroStatsSnapshots.rankScope, rankScope)))
+      .orderBy(desc(heroStatsSnapshots.id))
+      .limit(1),
+    db
+      .select({ fetchedAt: heroStatsSnapshots.fetchedAt, data: heroStatsSnapshots.data })
+      .from(heroStatsSnapshots)
+      .where(
+        and(
+          eq(heroStatsSnapshots.timeframe, timeframe),
+          eq(heroStatsSnapshots.rankScope, rankScope),
+          sql`${heroStatsSnapshots.fetchedAt} <= NOW() - INTERVAL '7 days'`
+        )
+      )
+      .orderBy(desc(heroStatsSnapshots.id))
+      .limit(1),
+    db
+      .select({
+        mlid: heroes.mlid,
+        name: heroes.name,
+        imageKey: heroes.imageKey,
+        rolePrimary: heroes.rolePrimary,
+        lanes: heroes.lanes
+      })
+      .from(heroes),
+    db
+      .select({ rows: tierResults.rows })
+      .from(tierResults)
+      .where(and(eq(tierResults.timeframe, timeframe), eq(tierResults.segment, "all")))
+      .orderBy(desc(tierResults.computedAt))
+      .limit(1)
+  ]);
+
+  const heroMap = new Map(heroRows.map((h) => [h.mlid, h]));
+  const tierMap = new Map<number, string>();
+  for (const row of (tierRow?.rows ?? []) as Array<{ mlid?: unknown; tier?: unknown }>) {
+    const mlid = Number(row?.mlid);
+    if (Number.isInteger(mlid) && typeof row?.tier === "string") {
+      tierMap.set(mlid, row.tier);
+    }
+  }
+
+  type SnapshotMetric = { winRate?: unknown; pickRate?: unknown; banRate?: unknown };
+  const latestData = (latest?.data ?? {}) as Record<string, SnapshotMetric>;
+  const baselineData = (baseline?.data ?? {}) as Record<string, SnapshotMetric>;
+
+  type MoverEntry = {
+    mlid: number;
+    name: string;
+    imageKey: string;
+    rolePrimary: string;
+    lanes: string[];
+    tier: string | null;
+    winRate: number;
+    pickRate: number;
+    banRate: number;
+    winDelta: number;
+    pickDelta: number;
+    banDelta: number;
+  };
+
+  const entries: MoverEntry[] = [];
+  if (latest && baseline) {
+    for (const [mlidKey, cur] of Object.entries(latestData)) {
+      const prev = baselineData[mlidKey];
+      const mlid = Number(mlidKey);
+      const hero = heroMap.get(mlid);
+      if (!prev || !hero) continue;
+
+      const winRate = Number(cur?.winRate ?? 0);
+      const pickRate = Number(cur?.pickRate ?? 0);
+      const banRate = Number(cur?.banRate ?? 0);
+      const prevWin = Number(prev?.winRate ?? 0);
+      const prevPick = Number(prev?.pickRate ?? 0);
+      const prevBan = Number(prev?.banRate ?? 0);
+      if (!Number.isFinite(winRate) || !Number.isFinite(prevWin)) continue;
+      if (pickRate < 0.25 && banRate < 0.25) continue;
+
+      entries.push({
+        mlid,
+        name: hero.name,
+        imageKey: hero.imageKey,
+        rolePrimary: hero.rolePrimary,
+        lanes: Array.isArray(hero.lanes) ? hero.lanes : [],
+        tier: tierMap.get(mlid) ?? null,
+        winRate: Number(winRate.toFixed(2)),
+        pickRate: Number(pickRate.toFixed(2)),
+        banRate: Number(banRate.toFixed(2)),
+        winDelta: Number((winRate - prevWin).toFixed(2)),
+        pickDelta: Number((pickRate - prevPick).toFixed(2)),
+        banDelta: Number((banRate - prevBan).toFixed(2))
+      });
+    }
+  }
+
+  const payload = {
+    timeframe,
+    rankScope,
+    latestFetchedAt: latest?.fetchedAt ?? null,
+    baselineFetchedAt: baseline?.fetchedAt ?? null,
+    rising: entries
+      .filter((e) => e.winDelta > 0)
+      .slice()
+      .sort((a, b) => b.winDelta - a.winDelta || b.pickDelta - a.pickDelta)
+      .slice(0, 8),
+    banSurge: entries
+      .filter((e) => e.banDelta > 0)
+      .slice()
+      .sort((a, b) => b.banDelta - a.banDelta || b.winDelta - a.winDelta)
+      .slice(0, 8),
+    falling: entries
+      .filter((e) => e.winDelta < 0)
+      .slice()
+      .sort((a, b) => a.winDelta - b.winDelta)
+      .slice(0, 8)
+  };
+
+  if (entries.length > 0) {
+    await cacheSet(cacheKey, payload, 1800);
+  }
+  return c.json(payload);
+});
+
+const draftFeedbackSchema = z.object({
+  enemyMlid: z.number().int().positive(),
+  counterMlid: z.number().int().positive(),
+  vote: z.enum(["up", "down"])
+});
+
+app.post("/draft/feedback", zValidator("json", draftFeedbackSchema), async (c) => {
+  const { enemyMlid, counterMlid, vote } = c.req.valid("json");
+  if (enemyMlid === counterMlid) {
+    return c.json({ ok: false, error: "enemyMlid and counterMlid must differ" }, 400);
+  }
+  const FEEDBACK_KEY = "community:feedback:v1";
+  const current = (await cacheGet<Record<string, { up?: number; down?: number }>>(FEEDBACK_KEY)) ?? {};
+  const pairKey = `${enemyMlid}:${counterMlid}`;
+  const prev = current[pairKey] ?? { up: 0, down: 0 };
+  const nextUp = Math.max(0, Number(prev.up ?? 0)) + (vote === "up" ? 1 : 0);
+  const nextDown = Math.max(0, Number(prev.down ?? 0)) + (vote === "down" ? 1 : 0);
+  current[pairKey] = { up: nextUp, down: nextDown };
+  await cacheSet(FEEDBACK_KEY, current, 30 * 24 * 60 * 60);
+  invalidateConsensusPriorCache();
+  return c.json({
+    ok: true,
+    key: pairKey,
+    up: nextUp,
+    down: nextDown,
+    net: Math.max(0, nextUp * 2 - nextDown)
+  });
+});
+
 app.get("/draft/meta-snapshot", async (c) => {
   const rankScope = c.req.query("rank") ?? c.req.query("rankScope") ?? "mythic_glory";
   const timeframe = c.req.query("timeframe") ?? "7d";
@@ -16294,5 +16465,22 @@ if (process.env.API_EMBEDDED_SERVER !== "0") {
     void registerBotCommands().catch((err) => {
       console.warn("[telegram] setMyCommands failed", err);
     });
+
+    setTimeout(() => {
+      const t0 = Date.now();
+      void Promise.allSettled([
+        getMplIdHeroList(),
+        getMplIdS18HeroList(),
+        getMplPhHeroList(),
+        getMplPhS18HeroList(),
+        getM7HeroList(),
+        getMsc2026HeroList(),
+        getCommunityHeroList(),
+        loadConsensusPrior()
+      ]).then((results) => {
+        const okCount = results.filter((r) => r.status === "fulfilled").length;
+        console.info(`[api] engines pre-warmed (${okCount}/${results.length}) in ${Date.now() - t0}ms`);
+      });
+    }, 1500);
   })();
 }

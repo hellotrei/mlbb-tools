@@ -2,6 +2,7 @@
   import { browser } from "$app/environment";
   import { onMount } from "svelte";
   import { HeroAvatar, Skeleton } from "@mlbb/ui";
+  import { apiUrl } from "$lib/api";
   import {
     engine,
     communityStatus,
@@ -54,6 +55,30 @@
   };
 
   type MetaMetricTab = "win_rate" | "pick_rate" | "ban_rate" | "momentum";
+  type MoverTab = "rising" | "banSurge" | "falling";
+
+  type MoverRow = {
+    mlid: number;
+    name: string;
+    imageKey: string;
+    rolePrimary: string;
+    lanes: string[];
+    tier: string | null;
+    winRate: number;
+    pickRate: number;
+    banRate: number;
+    winDelta: number;
+    pickDelta: number;
+    banDelta: number;
+  };
+
+  type MetaMoversPayload = {
+    timeframe: string;
+    rankScope: string;
+    rising: MoverRow[];
+    banSurge: MoverRow[];
+    falling: MoverRow[];
+  };
 
   type NormalizedMetaRow = {
     mlid: number;
@@ -167,6 +192,9 @@
   let metaLoading = false;
   let metaError = "";
   let snapshot: MetaSnapshot | null = null;
+  let moversLoading = false;
+  let moversPayload: MetaMoversPayload | null = null;
+  let activeMoverTab: MoverTab = "rising";
   let showBackToTop = false;
   let activeAbortController: AbortController | null = null;
   let lastFetchedEngine: RecommendationEngine | null = null;
@@ -179,8 +207,26 @@
 
   const heroByMlid = new Map(data.heroes.map((h) => [h.mlid, h]));
 
+  async function fetchMetaMovers(signal?: AbortSignal) {
+    moversLoading = true;
+    try {
+      const res = await fetch(`${apiUrl}/meta/movers?timeframe=7d&rank=mythic_glory`, { signal });
+      if (!res.ok) return;
+      const body = (await res.json()) as MetaMoversPayload;
+      if (body && Array.isArray(body.rising)) {
+        moversPayload = body;
+      }
+    } catch {
+      // Non-critical optional widget
+    } finally {
+      moversLoading = false;
+    }
+  }
+
   onMount(() => {
     didMount = true;
+    const moversController = new AbortController();
+    void fetchMetaMovers(moversController.signal);
     const onScroll = () => {
       showBackToTop = window.scrollY > 420;
     };
@@ -188,6 +234,7 @@
     return () => {
       window.removeEventListener("scroll", onScroll);
       activeAbortController?.abort();
+      moversController.abort();
     };
   });
 
@@ -308,6 +355,18 @@
   $: if (browser && didMount && $engine !== lastFetchedEngine) {
     lastFetchedEngine = $engine;
     void fetchMetaSnapshot($engine);
+  }
+
+  $: activeMoverRows = (() => {
+    if (!moversPayload) return [];
+    if (activeMoverTab === "banSurge") return moversPayload.banSurge.slice(0, 5);
+    if (activeMoverTab === "falling") return moversPayload.falling.slice(0, 5);
+    return moversPayload.rising.slice(0, 5);
+  })();
+
+  function moverDeltaText(row: MoverRow, tab: MoverTab): string {
+    const val = tab === "banSurge" ? row.banDelta : row.winDelta;
+    return `${val > 0 ? "+" : ""}${val.toFixed(1)}%`;
   }
 
   $: activeMobileRows = (() => {
@@ -742,6 +801,137 @@
       </div>
     {/if}
   </section>
+
+  <!-- Section 2B: Patch Pulse · 7D Meta Movers -->
+  {#if moversLoading || (moversPayload && (moversPayload.rising.length > 0 || moversPayload.banSurge.length > 0 || moversPayload.falling.length > 0))}
+    <section id="movers" class="feed-section">
+      <div class="section-head">
+        <div>
+          <h2>Patch Pulse · 7D Movers</h2>
+          <p class="section-sub">7-day win rate &amp; ban surges in Mythic Glory+</p>
+        </div>
+        <a class="section-link" href="/hero-tier">Tier List →</a>
+      </div>
+
+      {#if moversLoading && !moversPayload}
+        <div class="skeleton-stack">
+          <Skeleton height="190px" />
+        </div>
+      {:else if moversPayload}
+        <div class="meta-mobile-panel">
+          <div class="meta-tabs" role="tablist" aria-label="7-day meta movers">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeMoverTab === "rising"}
+              class="meta-tab"
+              class:active={activeMoverTab === "rising"}
+              on:click={() => (activeMoverTab = "rising")}
+            >
+              Rising ↑
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeMoverTab === "banSurge"}
+              class="meta-tab"
+              class:active={activeMoverTab === "banSurge"}
+              on:click={() => (activeMoverTab = "banSurge")}
+            >
+              Ban Surge
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeMoverTab === "falling"}
+              class="meta-tab"
+              class:active={activeMoverTab === "falling"}
+              on:click={() => (activeMoverTab = "falling")}
+            >
+              Falling ↓
+            </button>
+          </div>
+
+          <div class="meta-rows">
+            {#each activeMoverRows as row, idx (row.mlid)}
+              <div class="meta-row">
+                <a class="meta-row-main" href={`/hero-statistics?hero=${row.mlid}`}>
+                  <span class="rank-badge" class:rank-top={idx === 0}>#{idx + 1}</span>
+                  <HeroAvatar name={row.name} imageKey={row.imageKey} size={34} />
+                  <div class="meta-row-info">
+                    <strong>{row.name}</strong>
+                    <small class="mover-sub">
+                      {#if row.tier}<span class="mover-tier">{row.tier}</span> · {/if}
+                      {activeMoverTab === "banSurge" ? `Ban ${row.banRate.toFixed(1)}%` : `WR ${row.winRate.toFixed(1)}%`}
+                    </small>
+                  </div>
+                  <span
+                    class="mover-delta"
+                    class:is-up={activeMoverTab === "rising"}
+                    class:is-ban={activeMoverTab === "banSurge"}
+                    class:is-down={activeMoverTab === "falling"}
+                  >
+                    {moverDeltaText(row, activeMoverTab)}
+                  </span>
+                </a>
+                <a
+                  class="qlink"
+                  href={`/counter-pick?hero=${row.mlid}`}
+                  aria-label={`Counter ${row.name}`}
+                >
+                  Counter
+                </a>
+              </div>
+            {/each}
+          </div>
+        </div>
+
+        <div class="meta-desktop-grid">
+          {#each [
+            { key: "rising" as const, title: "Rising WR (7D)", rows: moversPayload.rising.slice(0, 5) },
+            { key: "banSurge" as const, title: "Ban Surge (7D)", rows: moversPayload.banSurge.slice(0, 5) },
+            { key: "falling" as const, title: "Falling WR (7D)", rows: moversPayload.falling.slice(0, 5) }
+          ] as group}
+            <div class="meta-card">
+              <h3>{group.title}</h3>
+              <div class="meta-rows">
+                {#each group.rows as row, idx (row.mlid)}
+                  <div class="meta-row">
+                    <a class="meta-row-main" href={`/hero-statistics?hero=${row.mlid}`}>
+                      <span class="rank-badge" class:rank-top={idx === 0}>#{idx + 1}</span>
+                      <HeroAvatar name={row.name} imageKey={row.imageKey} size={32} />
+                      <div class="meta-row-info">
+                        <strong>{row.name}</strong>
+                        <small class="mover-sub">
+                          {#if row.tier}<span class="mover-tier">{row.tier}</span> · {/if}
+                          {group.key === "banSurge" ? `Ban ${row.banRate.toFixed(1)}%` : `WR ${row.winRate.toFixed(1)}%`}
+                        </small>
+                      </div>
+                      <span
+                        class="mover-delta"
+                        class:is-up={group.key === "rising"}
+                        class:is-ban={group.key === "banSurge"}
+                        class:is-down={group.key === "falling"}
+                      >
+                        {moverDeltaText(row, group.key)}
+                      </span>
+                    </a>
+                    <a
+                      class="qlink"
+                      href={`/counter-pick?hero=${row.mlid}`}
+                      aria-label={`Counter ${row.name}`}
+                    >
+                      Counter
+                    </a>
+                  </div>
+                {/each}
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </section>
+  {/if}
 
   <!-- Section 3: Pro Match Breakdown Engine -->
   <section id="intel" class="feed-section">
@@ -1725,6 +1915,43 @@
     font-size: 0.76rem;
     font-weight: 700;
     box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  }
+
+  .mover-sub {
+    font-size: 0.67rem;
+    color: #9ec8e6;
+    display: block;
+  }
+
+  .mover-tier {
+    color: var(--p-ice);
+    font-weight: 800;
+  }
+
+  .mover-delta {
+    font-size: 0.76rem;
+    font-weight: 800;
+    padding: 2px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .mover-delta.is-up {
+    background: rgba(16, 185, 129, 0.16);
+    border: 1px solid rgba(94, 242, 184, 0.35);
+    color: #5ef2b8;
+  }
+
+  .mover-delta.is-ban {
+    background: rgba(245, 158, 11, 0.16);
+    border: 1px solid rgba(251, 191, 36, 0.38);
+    color: #fde68a;
+  }
+
+  .mover-delta.is-down {
+    background: rgba(244, 63, 94, 0.16);
+    border: 1px solid rgba(251, 113, 133, 0.38);
+    color: #fda4af;
   }
 
   /* Desktop layout (>= 1024px) */

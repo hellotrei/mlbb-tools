@@ -11,6 +11,7 @@
   } from "@mlbb/shared";
   import { HeroAvatar, Skeleton } from "@mlbb/ui";
   import { apiUrl } from "$lib/api";
+  import { comfortPool, hydrateComfortPool, toggleComfortHero } from "$lib/comfort-pool";
   import { getDraftCache, setDraftCache } from "$lib/draft-cache";
   import { LANES, ROLES, heroRoles, laneLabel, roleLabel } from "$lib/options";
   import { tournamentEngineConfig, tournamentEngineStatusTag, TOURNAMENT_ENGINE_LIST } from "$lib/tournament-engines";
@@ -255,6 +256,9 @@
   let poolSearchQuery = "";
   let poolRoleFilter = "";
   let poolLaneFilter = "";
+  let poolComfortOnly = false;
+  let shareCopied = false;
+  let feedbackVotes: Record<string, "up" | "down"> = {};
 
   // Floating overlay states (keep drafting phase focused in 1 viewport)
   let floatingSearchOpen = false;
@@ -286,8 +290,71 @@
   let lastAutoAnalyzeKey = "";
   let lastEngineUsed: RecommendationEngine = $engine;
 
+  function parseCsvMlids(raw: string | null, limit: number): number[] {
+    if (!raw) return [];
+    const out: number[] = [];
+    for (const part of raw.split(",")) {
+      const id = Number(part.trim());
+      if (Number.isInteger(id) && heroMap.has(id) && !out.includes(id)) {
+        out.push(id);
+        if (out.length >= limit) break;
+      }
+    }
+    return out;
+  }
+
+  function hydrateDraftFromUrl(params: URLSearchParams) {
+    const engParam = params.get("eng") as RecommendationEngine | null;
+    if (engParam && TOURNAMENT_ENGINE_LIST.some((c) => c.id === engParam)) {
+      engine.set(engParam);
+    }
+    const sideParam = params.get("side");
+    const hasDraftState = params.has("side") || params.has("a") || params.has("e") || params.has("ab") || params.has("eb");
+    if (!hasDraftState) return;
+
+    const order: PickOrder = sideParam === "second" ? "second" : "first";
+    const aList = parseCsvMlids(params.get("a"), 5);
+    const eList = parseCsvMlids(params.get("e"), 5);
+    const abList = parseCsvMlids(params.get("ab"), 5);
+    const ebList = parseCsvMlids(params.get("eb"), 5);
+
+    allyPickOrder = order;
+    allySlotMlids = [0, 1, 2, 3, 4].map((i) => aList[i] ?? null);
+    enemySlotMlids = [0, 1, 2, 3, 4].map((i) => eList[i] ?? null);
+    allyBans = abList;
+    enemyBans = ebList;
+
+    const seq = applyPickOrderPerspective(RANKED_SEQUENCE, order);
+    const remaining: Record<string, number> = {
+      "pick:ally": aList.length,
+      "pick:enemy": eList.length,
+      "ban:ally": abList.length,
+      "ban:enemy": ebList.length
+    };
+    let nextTurn = 0;
+    let nextProgress = 0;
+    while (nextTurn < seq.length) {
+      const step = seq[nextTurn];
+      const key = `${step.type}:${step.side}`;
+      const used = Math.min(step.count, remaining[key] ?? 0);
+      remaining[key] = Math.max(0, (remaining[key] ?? 0) - used);
+      if (used < step.count) {
+        nextProgress = used;
+        break;
+      }
+      nextTurn += 1;
+    }
+    turnIndex = nextTurn;
+    actionProgress = nextProgress;
+    lastAutoAnalyzeKey = "";
+  }
+
   onMount(() => {
     didMount = true;
+    hydrateComfortPool();
+    if (browser) {
+      hydrateDraftFromUrl(new URLSearchParams(window.location.search));
+    }
     return () => {
       analyzeAbortController?.abort();
       matchupAbortController?.abort();
@@ -411,6 +478,7 @@
   })();
 
   $: filteredPoolHeroes = data.heroes.filter((hero) => {
+    if (poolComfortOnly && !$comfortPool.has(hero.mlid)) return false;
     if (poolRoleFilter && !heroRoles(hero).includes(poolRoleFilter)) return false;
     if (poolLaneFilter && !hero.lanes.includes(poolLaneFilter)) return false;
     if (poolSearchQuery.trim() && !hero.name.toLowerCase().includes(poolSearchQuery.trim().toLowerCase())) {
@@ -419,7 +487,7 @@
     return true;
   });
 
-  $: hasPoolFilter = Boolean(poolRoleFilter || poolLaneFilter || poolSearchQuery.trim());
+  $: hasPoolFilter = Boolean(poolComfortOnly || poolRoleFilter || poolLaneFilter || poolSearchQuery.trim());
   $: pinnedHero = pinnedHeroMlid !== null ? heroMap.get(pinnedHeroMlid) ?? null : null;
   $: pinnedHeroAvailable = pinnedHero ? !takenSet.has(pinnedHero.mlid) : false;
   $: archetypeLabel = payload?.archetype?.primary && payload.archetype.primary !== "balanced"
@@ -789,7 +857,11 @@
     poolSearchQuery = "";
     poolRoleFilter = "";
     poolLaneFilter = "";
+    poolComfortOnly = false;
     lastAutoAnalyzeKey = "";
+    if (browser) {
+      window.history.replaceState(null, "", "/draft-master");
+    }
   }
 
   function choosePickOrder(order: PickOrder) {
@@ -810,6 +882,46 @@
     poolSearchQuery = "";
     poolRoleFilter = "";
     poolLaneFilter = "";
+    poolComfortOnly = false;
+  }
+
+  async function copyShareUrl() {
+    if (!browser || allyPickOrder === null) return;
+    const params = new URLSearchParams();
+    params.set("eng", $engine);
+    params.set("side", allyPickOrder);
+    if (allyPicks.length > 0) params.set("a", allyPicks.join(","));
+    if (enemyPicks.length > 0) params.set("e", enemyPicks.join(","));
+    if (allyBans.length > 0) params.set("ab", allyBans.join(","));
+    if (enemyBans.length > 0) params.set("eb", enemyBans.join(","));
+    const rel = `/draft-master?${params.toString()}`;
+    window.history.replaceState(null, "", rel);
+    const fullUrl = `${window.location.origin}${rel}`;
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      shareCopied = true;
+      setTimeout(() => (shareCopied = false), 2000);
+    } catch {
+      shareCopied = true;
+      setTimeout(() => (shareCopied = false), 2000);
+    }
+  }
+
+  async function sendCounterFeedback(counterMlid: number, vote: "up" | "down") {
+    const enemies = currentAction?.side === "enemy" ? allyPicks : enemyPicks;
+    const targetEnemy = enemies[0];
+    if (!targetEnemy || targetEnemy === counterMlid) return;
+    const key = `${targetEnemy}:${counterMlid}`;
+    feedbackVotes = { ...feedbackVotes, [key]: vote };
+    try {
+      await fetch(`${apiUrl}/draft/feedback`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enemyMlid: targetEnemy, counterMlid, vote })
+      });
+    } catch {
+      // Non-critical community telemetry
+    }
   }
 
   async function toggleFloatingSearch() {
@@ -929,10 +1041,13 @@
           <h2>Lane Assignment &amp; Winning Condition</h2>
           <p>Tap two hero slots on either side to swap lanes before analyzing matchup edge.</p>
         </div>
-        <div class="tuner-btns">
-          <button type="button" class="hud-btn" on:click={undoLastAction}>Undo Last Pick</button>
-          <button type="button" class="hud-btn hud-btn--danger" on:click={resetDraft}>New Draft</button>
-        </div>
+          <div class="tuner-btns">
+            <button type="button" class="hud-btn" on:click={() => void copyShareUrl()}>
+              {shareCopied ? "Copied Link!" : "Share Draft"}
+            </button>
+            <button type="button" class="hud-btn" on:click={undoLastAction}>Undo Last Pick</button>
+            <button type="button" class="hud-btn hud-btn--danger" on:click={resetDraft}>New Draft</button>
+          </div>
       </div>
 
       <div class="tuner-grid">
@@ -1118,6 +1233,9 @@
               {/each}
             </select>
           </label>
+          <button type="button" class="hud-btn" on:click={() => void copyShareUrl()}>
+            {shareCopied ? "Copied!" : "Share"}
+          </button>
           <button type="button" class="hud-btn" disabled={draftHistory.length === 0} on:click={undoLastAction}>
             Undo
           </button>
@@ -1313,6 +1431,9 @@
                         <strong>{heroName(row.mlid)}</strong>
                         <div class="ai-tier-row">
                           <span class="ai-tier">{tierLabel(row.score, row.tier)}</span>
+                          {#if $comfortPool.has(row.mlid)}
+                            <span class="comfort-star" title="In My Comfort Pool">★</span>
+                          {/if}
                           {#if row.preview && Math.abs(row.preview.winProbDelta) >= 0.3}
                             <span class="ai-wr-delta" class:is-pos={row.preview.winProbDelta > 0} class:is-neg={row.preview.winProbDelta < 0}>
                               {row.preview.winProbDelta > 0 ? "+" : ""}{row.preview.winProbDelta.toFixed(1)}%
@@ -1361,10 +1482,20 @@
               <button
                 type="button"
                 class="pchip"
-                class:selected={!poolLaneFilter && !poolRoleFilter}
-                on:click={() => { poolLaneFilter = ""; poolRoleFilter = ""; }}
+                class:selected={!poolComfortOnly && !poolLaneFilter && !poolRoleFilter}
+                on:click={() => { poolComfortOnly = false; poolLaneFilter = ""; poolRoleFilter = ""; }}
               >
                 All
+              </button>
+              <button
+                type="button"
+                class="pchip"
+                class:selected={poolComfortOnly}
+                on:click={() => (poolComfortOnly = !poolComfortOnly)}
+                aria-pressed={poolComfortOnly}
+                title="Filter to my comfort hero pool"
+              >
+                ★ Pool{#if $comfortPool.size > 0} ({$comfortPool.size}){/if}
               </button>
               {#if !showRoleStrip}
                 {#each LANES as lane}
@@ -1429,12 +1560,15 @@
                     type="button"
                     class="hero-card"
                     class:is-taken={st.disabled}
+                    class:is-comfort={$comfortPool.has(hero.mlid)}
                     disabled={st.disabled}
                     title={st.reason ?? hero.name}
                     on:click={() => applyHero(hero.mlid)}
                   >
                     {#if st.tag}
                       <span class="hero-tag">{st.tag}</span>
+                    {:else if $comfortPool.has(hero.mlid)}
+                      <span class="hero-pool-star" aria-label="Comfort hero">★</span>
                     {/if}
                     <HeroAvatar name={hero.name} imageKey={hero.imageKey} size={34} />
                     <span class="hero-name">{hero.name}</span>
@@ -1541,6 +1675,15 @@
           on:click={undoLastAction}
         >
           Undo
+        </button>
+
+        <button
+          type="button"
+          class="fbar-btn"
+          class:active={shareCopied}
+          on:click={() => void copyShareUrl()}
+        >
+          {shareCopied ? "Copied!" : "Share"}
         </button>
 
         <button
@@ -1683,8 +1826,38 @@
 
           <div class="sheet-footer">
             <div class="sheet-links">
+              <button
+                type="button"
+                class="qlink"
+                class:qlink-on={$comfortPool.has(inspectedRec.mlid)}
+                on:click={() => inspectedRec && toggleComfortHero(inspectedRec.mlid)}
+              >
+                {$comfortPool.has(inspectedRec.mlid) ? "★ In Pool" : "☆ + Pool"}
+              </button>
               <a class="qlink" href={`/hero-statistics?hero=${inspectedRec.mlid}`}>Stats</a>
               <a class="qlink" href={`/counter-pick?hero=${inspectedRec.mlid}`}>Counter →</a>
+              {#if (currentAction.side === "enemy" ? allyPicks.length : enemyPicks.length) > 0 && currentAction.type === "pick"}
+                {@const fbEnemy = (currentAction.side === "enemy" ? allyPicks : enemyPicks)[0]}
+                {@const fbVote = feedbackVotes[`${fbEnemy}:${inspectedRec.mlid}`]}
+                <button
+                  type="button"
+                  class="qlink"
+                  class:qlink-on={fbVote === "up"}
+                  aria-label="Rate counter useful"
+                  on:click={() => inspectedRec && void sendCounterFeedback(inspectedRec.mlid, "up")}
+                >
+                  👍
+                </button>
+                <button
+                  type="button"
+                  class="qlink"
+                  class:qlink-warn={fbVote === "down"}
+                  aria-label="Rate counter weak"
+                  on:click={() => inspectedRec && void sendCounterFeedback(inspectedRec.mlid, "down")}
+                >
+                  👎
+                </button>
+              {/if}
             </div>
             <button
               type="button"
@@ -2767,8 +2940,41 @@
     gap: 8px;
   }
 
+  .comfort-star {
+    color: #fbbf24;
+    font-size: 0.64rem;
+    line-height: 1;
+  }
+
+  .hero-card.is-comfort {
+    border-color: rgba(251, 191, 36, 0.34);
+  }
+
+  .hero-pool-star {
+    position: absolute;
+    top: 2px;
+    left: 3px;
+    color: #fbbf24;
+    font-size: 0.56rem;
+    line-height: 1;
+    z-index: 2;
+  }
+
+  .qlink.qlink-on {
+    border-color: rgba(251, 191, 36, 0.6);
+    background: rgba(120, 53, 15, 0.32);
+    color: #fde68a;
+  }
+
+  .qlink.qlink-warn {
+    border-color: rgba(251, 113, 133, 0.55);
+    background: rgba(136, 19, 55, 0.32);
+    color: #fecdd3;
+  }
+
   .sheet-links {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
   }
 

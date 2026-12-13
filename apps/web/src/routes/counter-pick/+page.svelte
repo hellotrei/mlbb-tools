@@ -4,6 +4,7 @@
   import { onMount } from "svelte";
   import { HeroAvatar, Skeleton } from "@mlbb/ui";
   import { apiUrl } from "$lib/api";
+  import { comfortPool, hydrateComfortPool, toggleComfortHero } from "$lib/comfort-pool";
   import {
     engine,
     communityStatus,
@@ -104,9 +105,11 @@
 
   let mobileTab: "pick" | "feed" = "pick";
   let resultLaneFilter = "";
+  let resultComfortOnly = false;
   let resultSort: "score" | "tier" = "score";
   let expandedMlid: number | null = null;
   let showBackToTop = false;
+  let feedbackVotes: Record<string, "up" | "down"> = {};
 
   let loading = false;
   let error = "";
@@ -140,6 +143,7 @@
   }
 
   onMount(() => {
+    hydrateComfortPool();
     const onScroll = () => {
       showBackToTop = window.scrollY > 420;
     };
@@ -224,9 +228,12 @@
   );
 
   $: visibleRecommendations = (() => {
-    const filtered = resultLaneFilter
+    const laneFiltered = resultLaneFilter
       ? recommendationCards.filter((item) => item.hero.lanes.includes(resultLaneFilter))
       : recommendationCards;
+    const filtered = resultComfortOnly
+      ? laneFiltered.filter((item) => $comfortPool.has(item.hero.mlid))
+      : laneFiltered;
 
     if (resultSort === "tier") {
       return [...filtered].sort((a, b) => {
@@ -298,7 +305,23 @@
     error = "";
     mobileTab = "pick";
     resultLaneFilter = "";
+    resultComfortOnly = false;
     expandedMlid = null;
+  }
+
+  async function sendCounterFeedback(enemyMlid: number, counterMlid: number, vote: "up" | "down") {
+    if (!enemyMlid || enemyMlid === counterMlid) return;
+    const key = `${enemyMlid}:${counterMlid}`;
+    feedbackVotes = { ...feedbackVotes, [key]: vote };
+    try {
+      await fetch(`${apiUrl}/draft/feedback`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enemyMlid, counterMlid, vote })
+      });
+    } catch {
+      // Non-critical telemetry
+    }
   }
 
   function resetPickerFilters() {
@@ -545,18 +568,27 @@
               </button>
             {/if}
           {/each}
-        </div>
+            <button
+              type="button"
+              class="lane-pill"
+              class:active={resultComfortOnly}
+              on:click={() => (resultComfortOnly = !resultComfortOnly)}
+              aria-pressed={resultComfortOnly}
+            >
+              ★ Pool {#if $comfortPool.size > 0}<span>{$comfortPool.size}</span>{/if}
+            </button>
+          </div>
 
-        <button
-          type="button"
-          class="sort-pill"
-          on:click={() => (resultSort = resultSort === "score" ? "tier" : "score")}
-          aria-label="Toggle sort order"
-        >
-          {resultSort === "score" ? "Best" : "Tier"}
-        </button>
-      </div>
-    {/if}
+          <button
+            type="button"
+            class="sort-pill"
+            on:click={() => (resultSort = resultSort === "score" ? "tier" : "score")}
+            aria-label="Toggle sort order"
+          >
+            {resultSort === "score" ? "Best" : "Tier"}
+          </button>
+        </div>
+      {/if}
   </div>
 
   <!-- Desktop Header -->
@@ -739,6 +771,15 @@
                   </button>
                 {/if}
               {/each}
+              <button
+                type="button"
+                class="lane-pill"
+                class:active={resultComfortOnly}
+                on:click={() => (resultComfortOnly = !resultComfortOnly)}
+                aria-pressed={resultComfortOnly}
+              >
+                ★ Pool {#if $comfortPool.size > 0}<span class="lane-count">{$comfortPool.size}</span>{/if}
+              </button>
             </div>
             <button
               type="button"
@@ -781,6 +822,9 @@
                     <div class="hero-meta">
                       <div class="hero-name-row">
                         <strong>{item.hero.name}</strong>
+                        {#if $comfortPool.has(item.hero.mlid)}
+                          <span class="comfort-badge" title="In My Comfort Pool">★ Pool</span>
+                        {/if}
                       </div>
                       <p class="hero-sub">
                         {roleLabel(item.hero.rolePrimary)}{#if item.hero.roleSecondary}/{roleLabel(item.hero.roleSecondary)}{/if}
@@ -860,6 +904,36 @@
                       </div>
                     {/if}
                     <div class="drawer-actions">
+                      <button
+                        type="button"
+                        class="draft-link"
+                        class:draft-link--pool={$comfortPool.has(item.hero.mlid)}
+                        on:click={() => toggleComfortHero(item.hero.mlid)}
+                      >
+                        {$comfortPool.has(item.hero.mlid) ? "★ In Pool" : "☆ + Pool"}
+                      </button>
+                      {#if item.matchups[0]?.enemyMlid}
+                        {@const fbEnemy = item.matchups[0].enemyMlid}
+                        {@const fbVote = feedbackVotes[`${fbEnemy}:${item.hero.mlid}`]}
+                        <button
+                          type="button"
+                          class="draft-link"
+                          class:draft-link--pool={fbVote === "up"}
+                          aria-label="Counter useful"
+                          on:click={() => void sendCounterFeedback(fbEnemy, item.hero.mlid, "up")}
+                        >
+                          👍
+                        </button>
+                        <button
+                          type="button"
+                          class="draft-link"
+                          class:draft-link--down={fbVote === "down"}
+                          aria-label="Counter weak"
+                          on:click={() => void sendCounterFeedback(fbEnemy, item.hero.mlid, "down")}
+                        >
+                          👎
+                        </button>
+                      {/if}
                       <a class="draft-link" href={`/hero-tier?hero=${item.hero.mlid}`}>Arena Tier</a>
                       <a class="draft-link" href={`/hero-statistics?hero=${item.hero.mlid}`}>Stats</a>
                       <a class="draft-link draft-link--accent" href={`/draft-master?hero=${item.hero.mlid}`}>Draft Room →</a>
@@ -870,11 +944,23 @@
             </article>
           {/each}
         </div>
-      {:else if recommendationCards.length > 0 && resultLaneFilter}
+      {:else if recommendationCards.length > 0 && (resultLaneFilter || resultComfortOnly)}
         <div class="empty">
-          <p>No counter picks found for {laneLabel(resultLaneFilter)}.</p>
-          <button type="button" class="empty-action" on:click={() => (resultLaneFilter = "")}>
-            Show all lanes
+          <p>
+            {#if resultComfortOnly}
+              {$comfortPool.size === 0
+                ? "Your ★ Pool is empty — open any counter card or Draft Master to star your comfort heroes."
+                : "No comfort heroes match the current counter & lane filter."}
+            {:else}
+              No counter picks found for {laneLabel(resultLaneFilter)}.
+            {/if}
+          </p>
+          <button
+            type="button"
+            class="empty-action"
+            on:click={() => { resultLaneFilter = ""; resultComfortOnly = false; }}
+          >
+            Show all counters
           </button>
         </div>
       {:else}
@@ -1978,6 +2064,30 @@
       font-weight: 700;
       white-space: nowrap;
     }
+  }
+
+  .comfort-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid rgba(251, 191, 36, 0.45);
+    background: rgba(120, 53, 15, 0.34);
+    color: #fde68a;
+    font-size: 0.62rem;
+    font-weight: 800;
+  }
+
+  .draft-link--pool {
+    border-color: rgba(251, 191, 36, 0.58) !important;
+    background: rgba(120, 53, 15, 0.34) !important;
+    color: #fde68a !important;
+  }
+
+  .draft-link--down {
+    border-color: rgba(251, 113, 133, 0.55) !important;
+    background: rgba(136, 19, 55, 0.34) !important;
+    color: #fecdd3 !important;
   }
 
   @media (prefers-reduced-motion: reduce) {

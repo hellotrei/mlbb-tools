@@ -2252,10 +2252,11 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
               const localPair = getCounterPair(dataset, aggregate.hero.mlid, enemyMlid);
               const hierarchical = resolveHierarchicalCounter(prior, localPair, aggregate.hero.mlid, enemyMlid, true);
               const enemyAgg = getHeroAggregate(dataset, enemyMlid);
-              const enemyLanes = enemyAgg?.rolePool.map((r) => r.lane) ?? enemyAgg?.hero.lanes ?? [];
+              const enemyHero = enemyAgg?.hero ?? heroCatalog.get(enemyMlid);
+              const enemyLanes = enemyAgg?.rolePool.map((r) => r.lane) ?? enemyHero?.lanes ?? [];
               return {
                 enemyMlid,
-                enemyName: enemyAgg?.hero.name ?? String(enemyMlid),
+                enemyName: enemyHero?.name ?? String(enemyMlid),
                 relation: classifyCounterRelation(lanes, enemyLanes),
                 localPair,
                 ...hierarchical
@@ -2267,9 +2268,10 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
               const localPair = getSynergyPair(dataset, aggregate.hero.mlid, allyMlid);
               const hierarchical = resolveHierarchicalSynergy(prior, localPair, aggregate.hero.mlid, allyMlid, true);
               const allyAgg = getHeroAggregate(dataset, allyMlid);
+              const allyHero = allyAgg?.hero ?? heroCatalog.get(allyMlid);
               return {
                 allyMlid,
-                allyName: allyAgg?.hero.name ?? String(allyMlid),
+                allyName: allyHero?.name ?? String(allyMlid),
                 ...hierarchical
               };
             })
@@ -2366,7 +2368,7 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
         const allyProtectionCandidates = actingMlids.map((allyMlid) => {
           const h = resolveHierarchicalCounter(prior, getCounterPair(dataset, aggregate.hero.mlid, allyMlid), aggregate.hero.mlid, allyMlid, true);
           return {
-            allyName: getHeroAggregate(dataset, allyMlid)?.hero.name ?? String(allyMlid),
+            allyName: (getHeroAggregate(dataset, allyMlid)?.hero ?? heroCatalog.get(allyMlid))?.name ?? String(allyMlid),
             threatScore: h.score
           };
         });
@@ -2375,7 +2377,7 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
         const enemySynergyCandidates = opposingMlids.map((enemyMlid) => {
           const h = resolveHierarchicalSynergy(prior, getSynergyPair(dataset, aggregate.hero.mlid, enemyMlid), aggregate.hero.mlid, enemyMlid, true);
           return {
-            enemyName: getHeroAggregate(dataset, enemyMlid)?.hero.name ?? String(enemyMlid),
+            enemyName: (getHeroAggregate(dataset, enemyMlid)?.hero ?? heroCatalog.get(enemyMlid))?.name ?? String(enemyMlid),
             synergyScore: h.score
           };
         });
