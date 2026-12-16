@@ -15,6 +15,9 @@ services:
       retries: 20
     volumes:
       - mlbb_postgres_data:/var/lib/postgresql/data
+    networks:
+      - default
+      - mlbb_net
 
   redis:
     image: redis:7-alpine
@@ -28,7 +31,14 @@ services:
       retries: 20
     volumes:
       - mlbb_redis_data:/data
+    networks:
+      - default
+      - mlbb_net
 
 volumes:
   mlbb_postgres_data:
   mlbb_redis_data:
+
+networks:
+  mlbb_net:
+    external: true
