@@ -259,7 +259,8 @@ function rate100(value: number | undefined): number {
 
 function normalizeRate(value: unknown): number {
   const n = toNumber(value);
-  return n > 1.5 ? Math.max(0, Math.min(1, n / 100)) : Math.max(0, Math.min(1, n));
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.max(0, Math.min(1, n / 100));
 }
 
 function tierNumeric(tier: Tier | undefined): number {

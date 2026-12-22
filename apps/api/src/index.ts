@@ -13513,8 +13513,7 @@ function normalizeTierRows(rows: unknown) {
 function normalizeRate(value: unknown) {
   const numeric = toNumber(value);
   if (!Number.isFinite(numeric) || numeric <= 0) return 0;
-  if (numeric > 1.5) return Math.max(0, Math.min(1, numeric / 100));
-  return Math.max(0, Math.min(1, numeric));
+  return Math.max(0, Math.min(1, numeric / 100));
 }
 
 function rate100(value: number | undefined) {
@@ -14966,9 +14965,12 @@ app.get("/draft/meta-snapshot", async (c) => {
   for (const hero of heroRows) {
     const statFromSnapshot = snapshotData[String(hero.mlid)];
     const statFromLatest = latestStats.get(hero.mlid);
-    const winRate = normalizeRate(statFromSnapshot?.winRate ?? statFromLatest?.winRate ?? 0);
-    const pickRate = normalizeRate(statFromSnapshot?.pickRate ?? statFromLatest?.pickRate ?? 0);
-    const banRate = normalizeRate(statFromSnapshot?.banRate ?? statFromLatest?.banRate ?? 0);
+    const winRate =
+      statFromSnapshot?.winRate != null ? normalizeRate(statFromSnapshot.winRate) : (statFromLatest?.winRate ?? 0);
+    const pickRate =
+      statFromSnapshot?.pickRate != null ? normalizeRate(statFromSnapshot.pickRate) : (statFromLatest?.pickRate ?? 0);
+    const banRate =
+      statFromSnapshot?.banRate != null ? normalizeRate(statFromSnapshot.banRate) : (statFromLatest?.banRate ?? 0);
     const laneScore = rate100(winRate * 0.58 + pickRate * 0.32 + banRate * 0.1);
     const lanes = laneByHero.get(hero.mlid) ?? ((hero.lanes ?? []) as string[]);
     const uniqueLanes = Array.from(new Set(lanes)).filter((lane) => lane in laneBuckets);

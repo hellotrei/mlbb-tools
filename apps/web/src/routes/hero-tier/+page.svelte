@@ -121,9 +121,7 @@
     if (value == null || !Number.isFinite(value)) return null;
     const pct =
       eng === "community"
-        ? value <= 1
-          ? value * 100
-          : value
+        ? value * 100
         : eng === "legacy" && value > 0 && value <= 1
           ? value * 100
           : value;

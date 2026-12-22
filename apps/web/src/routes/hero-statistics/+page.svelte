@@ -114,7 +114,7 @@
     const num = Number(value ?? 0);
     if (!Number.isFinite(num)) return 0;
     if (eng === "community") {
-      return Math.max(0, Math.min(100, num <= 1 ? num * 100 : num));
+      return Math.max(0, Math.min(100, num * 100));
     }
     return Math.max(0, Math.min(100, num));
   }
