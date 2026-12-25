@@ -1,5 +1,6 @@
 <script lang="ts">
   import { BadgeTier, HeroAvatar, Skeleton } from "@mlbb/ui";
+  import { analyzeMatchupItemCounters } from "@mlbb/shared";
   import { apiUrl } from "$lib/api";
   import { locale, t } from "$lib/i18n";
   import {
@@ -27,6 +28,7 @@
     rolePrimary: string;
     roleSecondary?: string | null;
     lanes: string[];
+    specialities?: string[];
     imageKey: string;
   };
 
@@ -71,6 +73,9 @@
 
   $: heroByMlid = new Map(heroes.map((h) => [h.mlid, h]));
   $: activeHero = $heroSheet.mlid ? heroByMlid.get($heroSheet.mlid) ?? null : null;
+  $: smartCounterItems = activeHero
+    ? analyzeMatchupItemCounters([activeHero]).priorityItems.slice(0, 3)
+    : [];
   $: trend = $heroSheet.mlid ? $moverByMlid.get($heroSheet.mlid) ?? null : null;
   $: insight = currentStats
     ? getHeroInsight({
@@ -496,7 +501,7 @@
             <div class="item-strip">
               <div class="pane-label">{$t.sheet.keyItems}</div>
               <div class="item-counter-grid">
-                {#each fallbackCounterItems(activeHero.rolePrimary) as item (item.id)}
+                {#each (smartCounterItems.length > 0 ? smartCounterItems : fallbackCounterItems(activeHero.rolePrimary)) as item (item.id)}
                   <div class="item-counter-card">
                     <div class="item-icon-frame">
                       {#if item.imageUrl && !failedItemIcons[item.id]}

@@ -269,5 +269,31 @@ export const id: Dictionary = {
     waUnavailable: "Kontak admin belum tersedia.",
     registerNow: "Daftar",
     viewDetails: "Detail"
+  },
+  tactical: {
+    title: "Analisis Taktis & Power Spike",
+    subtitle: "Kapan timmu paling kuat dan celah draft yang wajib diwaspadai.",
+    timelineTitle: "Kurva Kekuatan per Fase",
+    allyShort: "Tim Kita",
+    enemyShort: "Musuh",
+    allyEdge: "Unggul",
+    enemyEdge: "Kalah",
+    evenEdge: "Imbang",
+    strongShort: "Kuat",
+    steadyShort: "Stabil",
+    gamePlanLabel: "Rencana Main",
+    vulnTitle: "Kesehatan & Celah Draft",
+    sevCritical: "Kritis",
+    sevWarning: "Perhatian",
+    sevGood: "Solid",
+    needMorePicks: "Pilih minimal 3 hero untuk melihat celah & kekuatan komposisi tim.",
+    itemEngineTitle: "Item Counter Cerdas (5v5)",
+    enemyUnit: "Musuh",
+    earlyBuyTitle: "Beli Cepat Menit 3–5",
+    earlyBuyHint: "Komponen murah sebelum core jadi",
+    priorityItemsTitle: "Prioritas Item Counter Tim",
+    counterFor: "Efektif lawan",
+    presenceShort: "P+B%",
+    flexTag: "Flex"
   }
 };

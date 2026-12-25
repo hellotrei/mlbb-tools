@@ -33,10 +33,17 @@
     winRate: number;
     pickRate: number;
     banRate: number;
+    presencePct: number;
+    bluePicks: number;
+    redPicks: number;
+    blueWinRate: number | null;
+    redWinRate: number | null;
+    hasSideStats: boolean;
+    flexLanes: number;
     tier: string | null;
   };
 
-  type SortKey = "win_rate" | "pick_rate" | "ban_rate";
+  type SortKey = "win_rate" | "pick_rate" | "ban_rate" | "presence";
 
   export let data: {
     filters: { lane: string; sort: string; order: string; search: string };
@@ -47,13 +54,25 @@
   const INSIGHT_KEYS: InsightKey[] = ["hidden_op", "meta_priority", "safe_pick", "risky_meta", "niche_pick"];
   const heroLookup = new Map(data.heroes.map((h) => [h.mlid, h]));
 
-  let rows: StatRow[] = (data.stats?.items ?? []).map((r) => ({
-    ...r,
-    winRate: Number(r.winRate ?? 0),
-    pickRate: Number(r.pickRate ?? 0),
-    banRate: Number(r.banRate ?? 0),
-    tier: r.tier ?? null
-  }));
+  let rows: StatRow[] = (data.stats?.items ?? []).map((r) => {
+    const winRate = Number(r.winRate ?? 0);
+    const pickRate = Number(r.pickRate ?? 0);
+    const banRate = Number(r.banRate ?? 0);
+    return {
+      ...r,
+      winRate,
+      pickRate,
+      banRate,
+      presencePct: Number(r.presencePct ?? Math.min(100, pickRate + banRate)),
+      bluePicks: Number(r.bluePicks ?? 0),
+      redPicks: Number(r.redPicks ?? 0),
+      blueWinRate: r.blueWinRate != null ? Number(r.blueWinRate) : null,
+      redWinRate: r.redWinRate != null ? Number(r.redWinRate) : null,
+      hasSideStats: Boolean(r.hasSideStats),
+      flexLanes: Number(r.flexLanes ?? (r.lanes?.length || 1)),
+      tier: r.tier ?? null
+    };
+  });
 
   let filterLane = data.filters?.lane ?? "";
   let filterInsight: "" | InsightKey = "";
@@ -94,15 +113,29 @@
       rows = statsRes.items.map((raw) => {
         const mlid = Number(raw.mlid);
         const h = heroLookup.get(mlid);
+        const winRate = normalizeRateToPercent(raw.winRate, eng);
+        const pickRate = normalizeRateToPercent(raw.pickRate, eng);
+        const banRate = normalizeRateToPercent(raw.banRate, eng);
+        const presencePct =
+          raw.presencePct != null && Number.isFinite(Number(raw.presencePct))
+            ? Number(raw.presencePct)
+            : Math.min(100, Number((pickRate + banRate).toFixed(1)));
         return {
           mlid,
           name: h?.name ?? String(mlid),
           imageKey: h?.imageKey ?? "",
           rolePrimary: h?.rolePrimary ?? "",
           lanes: h?.lanes ?? [],
-          winRate: normalizeRateToPercent(raw.winRate, eng),
-          pickRate: normalizeRateToPercent(raw.pickRate, eng),
-          banRate: normalizeRateToPercent(raw.banRate, eng),
+          winRate,
+          pickRate,
+          banRate,
+          presencePct,
+          bluePicks: Number(raw.bluePicks ?? 0),
+          redPicks: Number(raw.redPicks ?? 0),
+          blueWinRate: raw.blueWinRate != null ? Number(raw.blueWinRate) : null,
+          redWinRate: raw.redWinRate != null ? Number(raw.redWinRate) : null,
+          hasSideStats: Boolean(raw.hasSideStats),
+          flexLanes: Number(raw.flexLanes ?? (h?.lanes?.length || 1)),
           tier: tierMap.get(mlid) ?? null
         };
       });
@@ -137,8 +170,22 @@
       return true;
     })
     .sort((a, b) => {
-      const valA = sortKey === "pick_rate" ? a.pickRate : sortKey === "ban_rate" ? a.banRate : a.winRate;
-      const valB = sortKey === "pick_rate" ? b.pickRate : sortKey === "ban_rate" ? b.banRate : b.winRate;
+      const valA =
+        sortKey === "presence"
+          ? a.presencePct
+          : sortKey === "pick_rate"
+            ? a.pickRate
+            : sortKey === "ban_rate"
+              ? a.banRate
+              : a.winRate;
+      const valB =
+        sortKey === "presence"
+          ? b.presencePct
+          : sortKey === "pick_rate"
+            ? b.pickRate
+            : sortKey === "ban_rate"
+              ? b.banRate
+              : b.winRate;
       return sortDesc ? valB - valA : valA - valB;
     });
 
@@ -184,6 +231,7 @@
       <div class="pill-scroll">
         {#each [
           { key: "win_rate", label: $t.common.wrShort },
+          { key: "presence", label: $t.tactical.presenceShort },
           { key: "pick_rate", label: $t.common.pickShort },
           { key: "ban_rate", label: $t.common.banShort }
         ] as s}
@@ -291,6 +339,22 @@
               max={80}
               tone={row.banRate >= 25 ? "crimson" : "gold"}
             />
+          </div>
+
+          <div class="analyst-foot">
+            <span class="af-pill">
+              {$t.tactical.presenceShort} <strong>{row.presencePct.toFixed(1)}%</strong>
+            </span>
+            {#if row.flexLanes >= 2}
+              <span class="af-pill flex">{$t.tactical.flexTag} {row.flexLanes}L</span>
+            {/if}
+            {#if row.hasSideStats}
+              <span class="af-pill side">
+                <em class="b">Blue {row.blueWinRate !== null ? `${row.blueWinRate.toFixed(0)}%` : "—"}</em>
+                ·
+                <em class="r">Red {row.redWinRate !== null ? `${row.redWinRate.toFixed(0)}%` : "—"}</em>
+              </span>
+            {/if}
           </div>
         </button>
       {/each}
@@ -509,6 +573,56 @@
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 12px;
+  }
+
+  .analyst-foot {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding-top: 2px;
+  }
+
+  .af-pill {
+    font-size: 0.62rem;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .af-pill strong {
+    color: var(--text-primary);
+    font-weight: 800;
+  }
+
+  .af-pill.flex {
+    background: var(--accent-gold-bg);
+    border-color: rgba(245, 184, 65, 0.25);
+    color: var(--accent-gold);
+  }
+
+  .af-pill.side {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .af-pill.side em {
+    font-style: normal;
+    font-weight: 800;
+  }
+
+  .af-pill.side .b {
+    color: #60a5fa;
+  }
+
+  .af-pill.side .r {
+    color: #fb7185;
   }
 
   .err-box,

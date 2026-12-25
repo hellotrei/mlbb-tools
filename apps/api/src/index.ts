@@ -9,6 +9,7 @@ import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 import {
+  buildFullDraftTacticalBrief,
   buildRolePoolMap,
   computeTierResults,
   evaluateDraftFeasibility,
@@ -518,23 +519,44 @@ function registerTournamentRoutes(config: TournamentRouteRegistration) {
 
   app.get(`/stats/${slug}`, async (c) => {
     setPublicCache(c, 900, 1800);
-    const cacheKey = `stats:${slug}:all`;
+    const cacheKey = `stats:${slug}:v2:all`;
     const cached = await cacheGet(cacheKey);
     if (cached) return c.json(cached as Record<string, unknown>);
 
     const { heroes: aggregates } = await getHeroList();
-    const items = aggregates.map((agg) => ({
-      mlid: agg.hero.mlid,
-      winRate: Number(agg.winRate.toFixed(4)),
-      banRate: Number(agg.banRate.toFixed(4)),
-      pickRate: Number(agg.pickRate.toFixed(4)),
-      picks: agg.picks,
-      bans: agg.bans,
-      wins: agg.wins,
-      matchCount: agg.picks + agg.bans,
-      rolePool: agg.rolePool,
-      score: Number(agg.score.toFixed(4))
-    }));
+    const isTournament = slug !== "community";
+    const items = aggregates.map((agg) => {
+      const bluePicks = agg.bluePicks ?? 0;
+      const redPicks = agg.redPicks ?? 0;
+      const blueWins = agg.blueWins ?? 0;
+      const redWins = agg.redWins ?? 0;
+      const presencePct = isTournament
+        ? Math.min(100, agg.pickRate + agg.banRate)
+        : Math.min(100, (agg.pickRate + agg.banRate) * 100);
+      const validLanes = Array.isArray(agg.rolePool)
+        ? agg.rolePool.filter((r) => (r.confidence ?? 0) >= 0.75).length
+        : 1;
+      return {
+        mlid: agg.hero.mlid,
+        winRate: Number(agg.winRate.toFixed(4)),
+        banRate: Number(agg.banRate.toFixed(4)),
+        pickRate: Number(agg.pickRate.toFixed(4)),
+        presencePct: Number(presencePct.toFixed(1)),
+        picks: agg.picks,
+        bans: agg.bans,
+        wins: agg.wins,
+        bluePicks,
+        redPicks,
+        blueWinRate: bluePicks > 0 ? Number(((blueWins / bluePicks) * 100).toFixed(1)) : null,
+        redWinRate: redPicks > 0 ? Number(((redWins / redPicks) * 100).toFixed(1)) : null,
+        protectedBans: agg.protectedBans ?? 0,
+        hasSideStats: isTournament && bluePicks + redPicks > 0,
+        flexLanes: Math.max(1, validLanes),
+        matchCount: agg.picks + agg.bans,
+        rolePool: agg.rolePool,
+        score: Number(agg.score.toFixed(4))
+      };
+    });
     const response = { items };
     await cacheSet(cacheKey, response, 900);
     return c.json(response);
@@ -572,15 +594,29 @@ function registerTournamentRoutes(config: TournamentRouteRegistration) {
 
   app.post(`/draft/${slug}/matchup`, zValidator("json", draftMatchupBodySchema), async (c) => {
     const body = c.req.valid("json");
-    const cacheKey = `draft:${slug}:matchup:v2:${stableHash(JSON.stringify(body))}`;
+    const cacheKey = `draft:${slug}:matchup:v3:${stableHash(JSON.stringify(body))}`;
     const cached = await cacheGet(cacheKey);
     if (cached) return c.json(cached as Record<string, unknown>);
 
     try {
-      const response = await matchupDraft({
-        allyMlids: body.allyMlids,
-        enemyMlids: body.enemyMlids
-      });
+      const [matchupRes, catalog] = await Promise.all([
+        matchupDraft({
+          allyMlids: body.allyMlids,
+          enemyMlids: body.enemyMlids
+        }),
+        loadHeroCatalog()
+      ]);
+      const byMlid = new Map(catalog.map((h) => [h.mlid, h]));
+      const allyHeroes = body.allyMlids
+        .map((id) => byMlid.get(id))
+        .filter((h): h is CachedHeroCatalogRow => Boolean(h));
+      const enemyHeroes = body.enemyMlids
+        .map((id) => byMlid.get(id))
+        .filter((h): h is CachedHeroCatalogRow => Boolean(h));
+      const response = {
+        ...matchupRes,
+        tactical: buildFullDraftTacticalBrief(allyHeroes, enemyHeroes)
+      };
       await cacheSet(cacheKey, response, 900);
       return c.json(response);
     } catch (error) {

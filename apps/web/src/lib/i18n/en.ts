@@ -269,5 +269,31 @@ export const en: Dictionary = {
     waUnavailable: "Admin contact unavailable.",
     registerNow: "Register",
     viewDetails: "Details"
+  },
+  tactical: {
+    title: "Tactical Brief & Power Spikes",
+    subtitle: "When your draft spikes hardest and key vulnerabilities to fix.",
+    timelineTitle: "Phase Power Timeline",
+    allyShort: "Ally",
+    enemyShort: "Enemy",
+    allyEdge: "Edge",
+    enemyEdge: "Behind",
+    evenEdge: "Even",
+    strongShort: "Strong",
+    steadyShort: "Steady",
+    gamePlanLabel: "Game Plan",
+    vulnTitle: "Draft Health & Red Flags",
+    sevCritical: "Critical",
+    sevWarning: "Watch",
+    sevGood: "Solid",
+    needMorePicks: "Pick at least 3 heroes to scan team strengths and red flags.",
+    itemEngineTitle: "Smart 5v5 Item Counter Plan",
+    enemyUnit: "Enemy",
+    earlyBuyTitle: "Early Buys (Min 3–5)",
+    earlyBuyHint: "Cheap components before 1st core",
+    priorityItemsTitle: "Priority Team Counter Items",
+    counterFor: "Best vs",
+    presenceShort: "P+B%",
+    flexTag: "Flex"
   }
 };

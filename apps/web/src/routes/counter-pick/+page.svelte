@@ -3,7 +3,7 @@
   import { page } from "$app/stores";
   import { onMount } from "svelte";
   import { BadgeTier, HeroAvatar, Skeleton } from "@mlbb/ui";
-  import type { HeroBuildsPayload } from "@mlbb/shared";
+  import { analyzeMatchupItemCounters, type HeroBuildsPayload } from "@mlbb/shared";
   import { apiUrl } from "$lib/api";
   import { locale, t } from "$lib/i18n";
   import { buildShortCounterTips, fallbackCounterItems, normalizeRateToPercent } from "$lib/i18n/matchup-tips";
@@ -14,6 +14,7 @@
   import { getCachedHeroBuild, setCachedHeroBuild } from "$lib/components/HeroBuildPanel.svelte";
   import { scrollLock } from "$lib/scroll-lock";
   import LaneFilterBar from "$lib/components/LaneFilterBar.svelte";
+  import MatchupItemCounterPanel from "$lib/components/MatchupItemCounterPanel.svelte";
 
   type Hero = {
     mlid: number;
@@ -21,6 +22,7 @@
     rolePrimary: string;
     roleSecondary?: string | null;
     lanes: string[];
+    specialities?: string[];
     imageKey: string;
   };
 
@@ -588,6 +590,9 @@
         {/each}
       </div>
     </section>
+
+    <!-- 5v5 Matchup-Aware Item Counter Engine -->
+    <MatchupItemCounterPanel plan={analyzeMatchupItemCounters(selectedEnemies)} />
 
     <!-- Alternative Counters -->
     {#if rest.length > 0}

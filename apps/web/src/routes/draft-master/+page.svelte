@@ -3,10 +3,12 @@
   import { page } from "$app/stores";
   import { onMount } from "svelte";
   import {
+    buildFullDraftTacticalBrief,
     buildRolePoolMap,
     DRAFT_LANES,
     evaluateDraftFeasibility,
     type DraftLane,
+    type FullDraftTacticalBrief,
     type MetaCompositionItem
   } from "@mlbb/shared";
   import { BadgeTier, HeroAvatar, Skeleton } from "@mlbb/ui";
@@ -19,7 +21,9 @@
   import { compositionsByEngine, ensureMetaCompositions } from "$lib/stores/meta-compositions";
   import { TOURNAMENT_ENGINE_LIST, tournamentEngineConfig } from "$lib/tournament-engines";
   import { scrollLock } from "$lib/scroll-lock";
+  import DraftTacticalPanel from "$lib/components/DraftTacticalPanel.svelte";
   import LaneFilterBar from "$lib/components/LaneFilterBar.svelte";
+  import MatchupItemCounterPanel from "$lib/components/MatchupItemCounterPanel.svelte";
   import MetaCompsGallery from "$lib/components/MetaCompsGallery.svelte";
 
   type Hero = {
@@ -29,6 +33,7 @@
     rolePrimary: string;
     roleSecondary?: string | null;
     lanes: string[];
+    specialities?: string[];
   };
 
   type DraftMode = "ranked" | "tournament" | "custom";
@@ -90,6 +95,7 @@
       };
       keyFactors: string[];
     };
+    tactical?: FullDraftTacticalBrief;
   };
 
   type HistoryEntry = {
@@ -218,6 +224,10 @@
 
   $: allyFeas = evaluateDraftFeasibility(allyPicks, rolePoolMap);
   $: enemyFeas = evaluateDraftFeasibility(enemyPicks, rolePoolMap);
+  $: allyHeroObjs = allyPicks.map((id) => heroMap.get(id)).filter((h): h is Hero => Boolean(h));
+  $: enemyHeroObjs = enemyPicks.map((id) => heroMap.get(id)).filter((h): h is Hero => Boolean(h));
+  $: liveTactical = buildFullDraftTacticalBrief(allyHeroObjs, enemyHeroObjs);
+  $: postTactical = matchup?.tactical ?? liveTactical;
 
   $: recRows = (() => {
     if (!payload || !currentAction) return [];
@@ -756,6 +766,9 @@
             </div>
           </div>
         </div>
+
+        <DraftTacticalPanel analysis={postTactical.team} />
+        <MatchupItemCounterPanel plan={postTactical.itemPlan} />
       {/if}
     </div>
   {:else if currentAction}
@@ -854,6 +867,11 @@
           </div>
         </div>
       </div>
+
+      <!-- Real-time Draft Vulnerability / Tempo Alert -->
+      {#if allyPicks.length >= 2 || enemyPicks.length >= 2}
+        <DraftTacticalPanel analysis={liveTactical.team} compact />
+      {/if}
 
       <!-- Real-time Top 5 Meta Comp Match Banner -->
       {#if compSuggestion}
