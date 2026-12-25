@@ -54,7 +54,7 @@ export const id: Dictionary = {
     siege_poke: "Poke & Siege"
   },
   home: {
-    headline: "Draft Pick Gacor, Musuh Auto Surrend.",
+    headline: "Draft Gacor, Musuh Auto Surrend.",
     ctaCounter: "Counter Musuh",
     ctaDraft: "Draft 5v5",
     todayOpTitle: "Hero Meta Hari Ini",
