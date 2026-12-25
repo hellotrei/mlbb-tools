@@ -256,27 +256,33 @@ export function resolveHierarchicalCounter(
       ? clamp01((pooled.weightedScoreSum - (subtractLocalFromProPool ? localScore * localMatches : 0)) / externalProMatches)
       : NEUTRAL_SIGNAL;
 
+  const proW = externalProMatches > 0 ? externalProMatches / (externalProMatches + 5) : 0;
+
   const enemyBucket = prior.communityVotesByEnemy.get(enemyMlid);
   const communityVotes = enemyBucket?.counts.get(candidateMlid) ?? 0;
   let commScore = NEUTRAL_SIGNAL;
   let commW = 0;
   if (communityVotes > 0 && enemyBucket) {
     const rel = communityVotes / Math.max(1, enemyBucket.maxCount);
-    const share = (communityVotes + 1) / (enemyBucket.total + 12);
-    commScore = clamp01(0.56 + rel * 0.28 + clamp01(share * 3) * 0.1);
-    commW = clamp01(Math.log2(communityVotes + 1) / 5) * 0.48;
+    const share = communityVotes / Math.max(1, enemyBucket.total);
+    const logNorm = Math.log2(communityVotes + 1) / Math.log2(Math.max(2, enemyBucket.maxCount) + 1);
+    commScore = clamp01(0.55 + rel * 0.22 + logNorm * 0.14 + clamp01(share * 2.5) * 0.06);
+    commW =
+      proW === 0
+        ? clamp01(Math.log2(communityVotes + 1) / 4.5) * 0.88
+        : clamp01(Math.log2(communityVotes + 1) / 5) * 0.58;
   }
 
-  const proW = externalProMatches > 0 ? externalProMatches / (externalProMatches + 5) : 0;
+  const neutralW = communityVotes >= 5 ? 0.08 : 0.15;
   const externalWeightSum = proW + commW;
   const externalPrior =
     externalWeightSum > 0
-      ? (proW * externalProScore + commW * commScore + 0.15 * NEUTRAL_SIGNAL) / (externalWeightSum + 0.15)
+      ? (proW * externalProScore + commW * commScore + neutralW * NEUTRAL_SIGNAL) / (externalWeightSum + neutralW)
       : NEUTRAL_SIGNAL;
 
   const localW = localMatches > 0 ? localMatches / (localMatches + 4) : 0;
   const score = Number(clamp01(localW * localScore + (1 - localW) * externalPrior).toFixed(4));
-  const confidence = Number(clamp01(Math.max(localW, proW * 0.85, commW * 0.7)).toFixed(4));
+  const confidence = Number(clamp01(Math.max(localW, proW * 0.85, commW * 0.8)).toFixed(4));
 
   const sameLaneMatches =
     (localPair?.sameLaneMatches ?? 0) > 0 || (pooled?.sameLaneMatches ?? 0) > 0
@@ -288,7 +294,7 @@ export function resolveHierarchicalCounter(
       ? "local"
       : externalProMatches >= 2
         ? "pro_consensus"
-        : communityVotes >= 3
+        : communityVotes >= 1
           ? "community"
           : "neutral";
 

@@ -266,7 +266,7 @@
           const hero = heroMap.get(mlid)!;
           const tier = tierMap.get(mlid);
           const avg = sum / count;
-          const displayScore = Math.min(99, Math.round((avg * 0.72 + (TIER_WEIGHTS[tier ?? "D"] ?? 0) * 0.28) * 100));
+          const displayScore = Math.min(99, Math.round((avg * 0.96 + (TIER_WEIGHTS[tier ?? "D"] ?? 0.35) * 0.04) * 100));
           const matchups = (matchMap.get(mlid) ?? [])
             .map((m) => ({ ...m, enemy: heroMap.get(m.enemyMlid)! }))
             .filter((m) => Boolean(m.enemy))

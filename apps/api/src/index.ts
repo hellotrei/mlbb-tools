@@ -543,7 +543,7 @@ function registerTournamentRoutes(config: TournamentRouteRegistration) {
   app.get(`/counters/${slug}/:mlid`, zValidator("param", tournamentCounterParamsSchema), async (c) => {
     const { mlid } = c.req.valid("param");
     setPublicCache(c, 900, 1800);
-    const cacheKey = `counters:${slug}:v2:${mlid}`;
+    const cacheKey = `counters:${slug}:v5:${mlid}`;
     const cached = await cacheGet(cacheKey);
     if (cached) return c.json(cached as Record<string, unknown>);
 

@@ -572,6 +572,43 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
 
   // ── 3. getHeroCounters ───────────────────────────────────────────────────
 
+  function computeCommunityCounterScore(params: {
+    enemyVotesBucket: { total: number; maxCount: number; counts: Map<number, number> } | undefined;
+    voteCount: number;
+    hierarchicalScore: number;
+    proMatches: number;
+    matrixScore: number | undefined;
+  }): number {
+    const { enemyVotesBucket, voteCount, hierarchicalScore, proMatches, matrixScore } = params;
+    const hasRichCommunityVotes = Boolean(enemyVotesBucket && enemyVotesBucket.total >= 10);
+    if (hasRichCommunityVotes && enemyVotesBucket) {
+      if (voteCount > 0) {
+        const rel = voteCount / Math.max(1, enemyVotesBucket.maxCount);
+        const share = voteCount / Math.max(1, enemyVotesBucket.total);
+        const logNorm = Math.log2(voteCount + 1) / Math.log2(Math.max(2, enemyVotesBucket.maxCount) + 1);
+        const rawComm = clamp01(0.56 + rel * 0.22 + logNorm * 0.14 + clamp01(share * 2.5) * 0.05);
+        const voteW = voteCount / (voteCount + 3);
+        return clamp01(voteW * rawComm + (1 - voteW) * 0.52);
+      }
+      if (proMatches >= 5) {
+        return clamp01(0.48 + clamp01(hierarchicalScore) * 0.14);
+      }
+      if (proMatches > 0) {
+        return clamp01(0.45 + clamp01(hierarchicalScore) * 0.12);
+      }
+      return clamp01(0.42 + clamp01(matrixScore ?? NEUTRAL_SIGNAL) * 0.12);
+    }
+
+    const totalEvidence = voteCount + proMatches;
+    return totalEvidence >= 5
+      ? hierarchicalScore
+      : totalEvidence > 0
+        ? matrixScore !== undefined
+          ? clamp01(hierarchicalScore * 0.85 + Math.min(0.62, matrixScore) * 0.15)
+          : hierarchicalScore
+        : clamp01(0.42 + clamp01(matrixScore ?? NEUTRAL_SIGNAL) * 0.16);
+  }
+
   async function getHeroCounters(mlid: number) {
     const [heroCatalog, rolePoolMap, matrixCache, prior] = await Promise.all([
       loadHeroCatalog(),
@@ -598,20 +635,21 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
       const hierarchical = resolveHierarchicalCounter(prior, null, candidateMlid, mlid, false);
       const voteCount = enemyVotesBucket?.counts.get(candidateMlid) ?? 0;
 
-      if (hierarchical.source === "neutral" && matrixScore === undefined && voteCount === 0) {
+      const totalEvidence = voteCount + hierarchical.proMatches;
+      if (totalEvidence === 0 && matrixScore === undefined) {
         continue;
       }
 
-      const combined01 =
-        matrixScore !== undefined && hierarchical.source !== "neutral"
-          ? clamp01(hierarchical.score * 0.72 + matrixScore * 0.28)
-          : hierarchical.source !== "neutral"
-            ? hierarchical.score
-            : clamp01(matrixScore ?? NEUTRAL_SIGNAL);
+      const combined01 = computeCommunityCounterScore({
+        enemyVotesBucket,
+        voteCount,
+        hierarchicalScore: hierarchical.score,
+        proMatches: hierarchical.proMatches,
+        matrixScore,
+      });
 
       const candLanes = (rolePoolMap.get(candidateMlid)?.map((e) => e.lane) ?? candidateHero.lanes ?? []);
       const isSameLane = classifyCounterRelation(candLanes, enemyLanes) === "lane";
-      const totalEvidence = voteCount + hierarchical.proMatches;
       const laneMatches = hierarchical.sameLaneMatches > 0
         ? hierarchical.sameLaneMatches
         : (isSameLane && totalEvidence > 0 ? Math.max(1, Math.round(totalEvidence * 0.4)) : 0);
@@ -619,8 +657,8 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
       items.push({
         enemyMlid: candidateMlid,
         score: Math.round(combined01 * 100),
-        matches: Math.max(totalEvidence, matrixScore !== undefined ? 1 : 0),
-        wins: Math.round(combined01 * Math.max(totalEvidence, 1)),
+        matches: totalEvidence,
+        wins: totalEvidence > 0 ? Math.round(combined01 * totalEvidence) : 0,
         sameLaneMatches: laneMatches,
         protectionBans: 0,
       });
@@ -660,7 +698,7 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
     const bans = Math.round(banRate * 100);
     const totalSignals = rankStatsMap.size + prior.totalCommunityVotes + prior.totalProMaps;
 
-    // Counter signals (hierarchical + counter_matrix, never empty/self-referential)
+    // Counter signals (community-first when rich community votes exist, otherwise hierarchical + capped fallback)
     const counterCandidates = new Map<number, {
       enemyMlid: number;
       score: number;
@@ -668,25 +706,28 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
       sameLaneMatches: number;
     }>();
     const heroLanes = rp.map((r) => r.lane);
+    const enemyVotesBucket = prior.communityVotesByEnemy.get(mlid);
 
     for (const [otherMlid, otherHero] of heroCatalog) {
       if (otherMlid === mlid) continue;
       const matrixScore = counterCache.byPair.get(counterPairKey(otherMlid, mlid));
       const hierarchical = resolveHierarchicalCounter(prior, null, otherMlid, mlid, false);
-      if (matrixScore === undefined && hierarchical.source === "neutral") continue;
-      const score =
-        matrixScore !== undefined && hierarchical.source !== "neutral"
-          ? clamp01(hierarchical.score * 0.72 + matrixScore * 0.28)
-          : hierarchical.source !== "neutral"
-            ? hierarchical.score
-            : clamp01(matrixScore ?? NEUTRAL_SIGNAL);
+      const voteCount = enemyVotesBucket?.counts.get(otherMlid) ?? 0;
+      const evidence = hierarchical.proMatches + voteCount;
+      if (evidence === 0 && matrixScore === undefined) continue;
+      const score = computeCommunityCounterScore({
+        enemyVotesBucket,
+        voteCount,
+        hierarchicalScore: hierarchical.score,
+        proMatches: hierarchical.proMatches,
+        matrixScore,
+      });
       const otherLanes = rolePoolMap.get(otherMlid)?.map((e) => e.lane) ?? otherHero.lanes;
       const isSameLane = classifyCounterRelation(otherLanes, heroLanes) === "lane";
-      const evidence = hierarchical.proMatches + hierarchical.communityVotes;
       counterCandidates.set(otherMlid, {
         enemyMlid: otherMlid,
         score: Number(score.toFixed(4)),
-        matches: Math.max(evidence, matrixScore !== undefined ? 1 : 0),
+        matches: evidence,
         sameLaneMatches: hierarchical.sameLaneMatches || (isSameLane && evidence > 0 ? 1 : 0),
       });
     }
