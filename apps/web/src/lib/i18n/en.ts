@@ -54,7 +54,7 @@ export const en: Dictionary = {
     siege_poke: "Poke & Siege"
   },
   home: {
-    headline: "Win Drafts. Climb to Mythic.",
+    headline: "Lethal Picks, Instant Surrender.",
     ctaCounter: "Counter Lab",
     ctaDraft: "5v5 Draft",
     todayOpTitle: "Today's OP Heroes",
