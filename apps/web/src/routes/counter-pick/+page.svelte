@@ -12,6 +12,7 @@
   import { openHeroSheet } from "$lib/stores/hero-sheet";
   import { fetchStatsData, fetchTierData, tournamentEngineConfig } from "$lib/tournament-engines";
   import { getCachedHeroBuild, setCachedHeroBuild } from "$lib/components/HeroBuildPanel.svelte";
+  import { scrollLock } from "$lib/scroll-lock";
   import LaneFilterBar from "$lib/components/LaneFilterBar.svelte";
 
   type Hero = {
@@ -616,8 +617,8 @@
 {#if pickerSheetOpen}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="sheet-bg" on:click={() => (pickerSheetOpen = false)}>
-    <div class="picker-sheet" role="dialog" aria-modal="true" aria-label={$t.counter.pickerTitle} on:click|stopPropagation>
+  <div class="sheet-bg" use:scrollLock on:click={() => (pickerSheetOpen = false)}>
+    <div class="picker-sheet" role="dialog" tabindex="-1" aria-modal="true" aria-label={$t.counter.pickerTitle} on:click|stopPropagation>
       <div class="handle"></div>
       <div class="picker-head">
         <h2>{$t.counter.pickerTitle} ({selectedEnemyMlids.length}/5)</h2>
@@ -1215,12 +1216,15 @@
     display: flex;
     align-items: flex-end;
     justify-content: center;
+    touch-action: none;
+    overscroll-behavior: contain;
   }
 
   .picker-sheet {
     width: 100%;
     max-width: 560px;
     max-height: 85dvh;
+    overscroll-behavior: contain;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -1276,6 +1280,8 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 7px;
     overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
     padding-bottom: 6px;
   }
 

@@ -15,6 +15,7 @@
   import { closeHeroSheet, heroSheet, setHeroSheetTab, type HeroSheetTab } from "$lib/stores/hero-sheet";
   import { moverByMlid } from "$lib/stores/movers";
   import { fetchCounterData, fetchStatsData, fetchTierData } from "$lib/tournament-engines";
+  import { scrollLock } from "$lib/scroll-lock";
   import { getHeroInsight } from "$lib/hero-stats-insight";
   import HeroBuildPanel from "./HeroBuildPanel.svelte";
   import MetricMiniBar from "./MetricMiniBar.svelte";
@@ -229,7 +230,7 @@
 {#if $heroSheet.open && activeHero}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="backdrop" on:click={closeHeroSheet}>
+  <div class="backdrop" use:scrollLock on:click={closeHeroSheet}>
     <div
       class="sheet"
       role="dialog"
@@ -488,11 +489,14 @@
     display: flex;
     align-items: flex-end;
     justify-content: center;
+    touch-action: none;
+    overscroll-behavior: contain;
   }
 
   .sheet {
     width: 100%;
     max-width: 520px;
+    overscroll-behavior: contain;
     max-height: 88dvh;
     display: flex;
     flex-direction: column;
@@ -627,6 +631,8 @@
 
   .sheet-body {
     overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
     display: grid;
     gap: 12px;
     padding-right: 2px;

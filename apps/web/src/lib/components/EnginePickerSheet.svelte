@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n";
+  import { scrollLock } from "$lib/scroll-lock";
   import { TOURNAMENT_ENGINE_LIST, tournamentEngineStatusTag } from "$lib/tournament-engines";
   import {
     engine,
@@ -44,7 +45,7 @@
 {#if open}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="sheet-backdrop" on:click={onClose}>
+  <div class="sheet-backdrop" use:scrollLock on:click={onClose}>
     <div
       class="sheet-panel"
       role="dialog"
@@ -108,11 +109,14 @@
     display: flex;
     align-items: flex-end;
     justify-content: center;
+    touch-action: none;
+    overscroll-behavior: contain;
   }
 
   .sheet-panel {
     width: 100%;
     max-width: 480px;
+    overscroll-behavior: contain;
     background: var(--bg-elevated);
     border: 1px solid var(--border-default);
     border-bottom: none;
