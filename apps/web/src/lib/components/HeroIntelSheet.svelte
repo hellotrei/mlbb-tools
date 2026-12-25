@@ -59,6 +59,7 @@
   let counters: CounterItem[] = [];
   let countersLoading = false;
   let feedbackVotes: Record<string, "up" | "down"> = {};
+  let failedItemIcons: Record<string, boolean> = {};
   let touchStartX = 0;
   let counterReqSeq = 0;
   let lastCounterKey = "";
@@ -454,14 +455,33 @@
                   </article>
                 {/each}
               </div>
+            {/if}
 
-              <div class="item-strip">
-                <span class="item-k">{$t.sheet.keyItems}:</span>
-                {#each fallbackCounterItems(activeHero.rolePrimary) as item}
-                  <span class="item-chip">{item.name}</span>
+            <div class="item-strip">
+              <div class="pane-label">{$t.sheet.keyItems}</div>
+              <div class="item-counter-grid">
+                {#each fallbackCounterItems(activeHero.rolePrimary) as item (item.id)}
+                  <div class="item-counter-card">
+                    <div class="item-icon-frame">
+                      {#if item.imageUrl && !failedItemIcons[item.id]}
+                        <img
+                          src={item.imageUrl}
+                          alt={item.name}
+                          referrerpolicy="no-referrer"
+                          loading="lazy"
+                          decoding="async"
+                          on:error={() => { failedItemIcons = { ...failedItemIcons, [item.id]: true }; }}
+                        />
+                      {:else}
+                        <span class="item-fallback">{item.name.slice(0, 2).toUpperCase()}</span>
+                      {/if}
+                    </div>
+                    <span class="item-card-name">{item.name}</span>
+                    <span class="item-card-tag">{item.tag[$locale]}</span>
+                  </div>
                 {/each}
               </div>
-            {/if}
+            </div>
 
             <a
               class="btn-gold-full"
@@ -895,28 +915,76 @@
   }
 
   .item-strip {
+    display: grid;
+    gap: 8px;
+    margin-top: 2px;
+  }
+
+  .item-counter-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .item-counter-card {
     display: flex;
-    flex-wrap: wrap;
+    flex-direction: column;
     align-items: center;
     gap: 5px;
+    padding: 9px 6px 8px;
+    border-radius: 12px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    text-align: center;
+    min-width: 0;
   }
 
-  .item-k {
-    font-size: 0.66rem;
+  .item-icon-frame {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid var(--border-default);
+    background: var(--bg-elevated);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+
+  .item-icon-frame img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .item-fallback {
+    font-family: var(--font-display);
+    font-size: 0.85rem;
     font-weight: 800;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--text-muted);
+    color: var(--text-secondary);
   }
 
-  .item-chip {
+  .item-card-name {
     font-size: 0.68rem;
     font-weight: 700;
-    padding: 3px 8px;
-    border-radius: 999px;
-    background: var(--bg-surface);
-    border: 1px solid var(--border-default);
+    line-height: 1.2;
     color: var(--text-primary);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .item-card-tag {
+    font-size: 0.58rem;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    padding: 2px 6px;
+    border-radius: 999px;
+    color: var(--accent-gold);
+    background: var(--accent-gold-bg);
+    white-space: nowrap;
   }
 
   .empty-msg {

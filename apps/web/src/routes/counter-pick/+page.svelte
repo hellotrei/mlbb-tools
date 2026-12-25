@@ -529,14 +529,19 @@
                   {#each fetchedItems as it}
                     <span class="it-chip">
                       {#if it.imageUrl}
-                        <img src={it.imageUrl} alt="" width="18" height="18" loading="lazy" />
+                        <img src={it.imageUrl} alt={it.name} width="18" height="18" referrerpolicy="no-referrer" loading="lazy" />
                       {/if}
                       <span>{shortItemName(it.name)}</span>
                     </span>
                   {/each}
                 {:else}
                   {#each fallbackItems as fi}
-                    <span class="it-chip">{fi.name}</span>
+                    <span class="it-chip">
+                      {#if fi.imageUrl}
+                        <img src={fi.imageUrl} alt={fi.name} width="18" height="18" referrerpolicy="no-referrer" loading="lazy" />
+                      {/if}
+                      <span>{fi.name}</span>
+                    </span>
                   {/each}
                 {/if}
               </div>

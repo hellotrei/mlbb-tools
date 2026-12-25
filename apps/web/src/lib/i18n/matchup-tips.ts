@@ -3,39 +3,130 @@ import type { Locale } from "./index";
 export type KeyItemFallback = {
   id: string;
   name: string;
+  imageUrl: string;
   tag: Record<Locale, string>;
 };
 
 const ROLE_COUNTER_ITEMS: Record<string, KeyItemFallback[]> = {
   assassin: [
-    { id: "antique", name: "Antique Cuirass", tag: { id: "Tahan Skill", en: "Anti-Burst" } },
-    { id: "won", name: "Wind of Nature", tag: { id: "Kebal Fisik", en: "Phys Immune" } },
-    { id: "immo", name: "Immortality", tag: { id: "Nyawa 2", en: "Revive" } }
+    {
+      id: "antique",
+      name: "Antique Cuirass",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/4/40/Antique_Cuirass.png",
+      tag: { id: "Tahan Skill", en: "Anti-Burst" }
+    },
+    {
+      id: "won",
+      name: "Wind of Nature",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/e/e3/Wind_of_Nature.png",
+      tag: { id: "Kebal Fisik", en: "Phys Immune" }
+    },
+    {
+      id: "immo",
+      name: "Immortality",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/8/84/Immortality.png",
+      tag: { id: "Nyawa 2", en: "Revive" }
+    }
   ],
   marksman: [
-    { id: "blade_armor", name: "Blade Armor", tag: { id: "Pantul Crit", en: "Anti-Crit" } },
-    { id: "dom_ice", name: "Dominance Ice", tag: { id: "Potong ASPD", en: "Anti-ASPD" } },
-    { id: "won", name: "Wind of Nature", tag: { id: "Duel MM", en: "MM Duel" } }
+    {
+      id: "blade_armor",
+      name: "Blade Armor",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/d/d9/Blade_Armor.png",
+      tag: { id: "Pantul Crit", en: "Anti-Crit" }
+    },
+    {
+      id: "dom_ice",
+      name: "Dominance Ice",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/e/e3/Dominance_Ice.png",
+      tag: { id: "Potong ASPD", en: "Anti-ASPD" }
+    },
+    {
+      id: "won",
+      name: "Wind of Nature",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/e/e3/Wind_of_Nature.png",
+      tag: { id: "Duel MM", en: "MM Duel" }
+    }
   ],
   mage: [
-    { id: "athena", name: "Athena's Shield", tag: { id: "Tahan Burst", en: "Anti-Burst" } },
-    { id: "radiant", name: "Radiant Armor", tag: { id: "Tahan DPS", en: "Anti-Poke" } },
-    { id: "rose", name: "Rose Gold Meteor", tag: { id: "Shield", en: "Shield" } }
+    {
+      id: "athena",
+      name: "Athena's Shield",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/2/21/Valkyrie%27s_Shield.png",
+      tag: { id: "Tahan Burst", en: "Anti-Burst" }
+    },
+    {
+      id: "radiant",
+      name: "Radiant Armor",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/d/d8/Radiant_Armor.png",
+      tag: { id: "Tahan DPS", en: "Anti-Poke" }
+    },
+    {
+      id: "rose",
+      name: "Rose Gold Meteor",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/2/2b/Rose_Gold_Meteor.png",
+      tag: { id: "Shield", en: "Shield" }
+    }
   ],
   fighter: [
-    { id: "dom_ice", name: "Dominance Ice", tag: { id: "Anti-Heal", en: "Anti-Heal" } },
-    { id: "halberd", name: "Sea Halberd", tag: { id: "Potong Regen", en: "Anti-Regen" } },
-    { id: "antique", name: "Antique Cuirass", tag: { id: "Tahan Fisik", en: "Phys Def" } }
+    {
+      id: "dom_ice",
+      name: "Dominance Ice",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/e/e3/Dominance_Ice.png",
+      tag: { id: "Anti-Heal", en: "Anti-Heal" }
+    },
+    {
+      id: "halberd",
+      name: "Sea Halberd",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/8/83/Sea_Halberd.png",
+      tag: { id: "Potong Regen", en: "Anti-Regen" }
+    },
+    {
+      id: "antique",
+      name: "Antique Cuirass",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/4/40/Antique_Cuirass.png",
+      tag: { id: "Tahan Fisik", en: "Phys Def" }
+    }
   ],
   tank: [
-    { id: "dhs", name: "Demon Hunter Sword", tag: { id: "Tembus HP", en: "HP Shred" } },
-    { id: "malefic", name: "Malefic Roar", tag: { id: "Pen Fisik", en: "Phys Pen" } },
-    { id: "glaive", name: "Divine Glaive", tag: { id: "Pen Magic", en: "Magic Pen" } }
+    {
+      id: "dhs",
+      name: "Demon Hunter Sword",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/1/1a/Demon_Hunter_Sword.png",
+      tag: { id: "Tembus HP", en: "HP Shred" }
+    },
+    {
+      id: "malefic",
+      name: "Malefic Roar",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/1/12/Malefic_Roar.png",
+      tag: { id: "Pen Fisik", en: "Phys Pen" }
+    },
+    {
+      id: "glaive",
+      name: "Divine Glaive",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/9/9a/Divine_Glaive.png",
+      tag: { id: "Pen Magic", en: "Magic Pen" }
+    }
   ],
   support: [
-    { id: "dom_ice", name: "Dominance Ice", tag: { id: "Anti-Heal", en: "Anti-Heal" } },
-    { id: "glowing", name: "Glowing Wand", tag: { id: "Burn + AH", en: "Burn + AH" } },
-    { id: "halberd", name: "Sea Halberd", tag: { id: "Anti-Heal", en: "Anti-Heal" } }
+    {
+      id: "dom_ice",
+      name: "Dominance Ice",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/e/e3/Dominance_Ice.png",
+      tag: { id: "Anti-Heal", en: "Anti-Heal" }
+    },
+    {
+      id: "glowing",
+      name: "Glowing Wand",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/7/7a/Glowing_Wand.png",
+      tag: { id: "Burn + AH", en: "Burn + AH" }
+    },
+    {
+      id: "halberd",
+      name: "Sea Halberd",
+      imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/8/83/Sea_Halberd.png",
+      tag: { id: "Anti-Heal", en: "Anti-Heal" }
+    }
   ]
 };
 

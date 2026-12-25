@@ -149,7 +149,7 @@
         <div class="hbp-item">
           <div class="hbp-item-frame">
             {#if item.imageUrl}
-              <img class="hbp-item-img" src={item.imageUrl} alt={item.name} loading="lazy" decoding="async" on:error={hideBrokenImage} />
+              <img class="hbp-item-img" src={item.imageUrl} alt={item.name} referrerpolicy="no-referrer" loading="lazy" decoding="async" on:error={hideBrokenImage} />
             {/if}
           </div>
           <span class="hbp-item-name">{shortName(item.name)}</span>
@@ -164,7 +164,7 @@
         {#each variant.situationalItems as item}
           <span class="hbp-swap-chip">
             {#if item.imageUrl}
-              <img src={item.imageUrl} alt={item.name} loading="lazy" decoding="async" on:error={hideBrokenImage} />
+              <img src={item.imageUrl} alt={item.name} referrerpolicy="no-referrer" loading="lazy" decoding="async" on:error={hideBrokenImage} />
             {/if}
             <span>{shortName(item.name)}</span>
           </span>
@@ -176,7 +176,7 @@
       <div class="hbp-meta-card">
         <div class="hbp-meta-head">
           {#if variant.battleSpell.imageUrl}
-            <img class="hbp-meta-icon" src={variant.battleSpell.imageUrl} alt={variant.battleSpell.name} loading="lazy" decoding="async" on:error={hideBrokenImage} />
+            <img class="hbp-meta-icon" src={variant.battleSpell.imageUrl} alt={variant.battleSpell.name} referrerpolicy="no-referrer" loading="lazy" decoding="async" on:error={hideBrokenImage} />
           {/if}
           <span class="hbp-meta-name">{variant.battleSpell.name}</span>
         </div>
@@ -188,7 +188,7 @@
       <div class="hbp-meta-card hbp-meta-card--emblem">
         <div class="hbp-meta-head">
           {#if variant.emblem.imageUrl}
-            <img class="hbp-meta-icon" src={variant.emblem.imageUrl} alt={variant.emblem.name} loading="lazy" decoding="async" on:error={hideBrokenImage} />
+            <img class="hbp-meta-icon" src={variant.emblem.imageUrl} alt={variant.emblem.name} referrerpolicy="no-referrer" loading="lazy" decoding="async" on:error={hideBrokenImage} />
           {/if}
           <span class="hbp-meta-name">{variant.emblem.name}</span>
         </div>
@@ -197,7 +197,7 @@
             {#each variant.emblem.talents as talent}
               <span class="hbp-talent">
                 {#if talent.imageUrl}
-                  <img src={talent.imageUrl} alt={talent.name} loading="lazy" decoding="async" on:error={hideBrokenImage} />
+                  <img src={talent.imageUrl} alt={talent.name} referrerpolicy="no-referrer" loading="lazy" decoding="async" on:error={hideBrokenImage} />
                 {/if}
                 <span>{talent.name}</span>
               </span>
