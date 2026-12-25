@@ -2,9 +2,12 @@
 // hard-deleted after rollup; see handoff draftarenax-engine-retention).
 export const MAX_ACTIVE_TOURNAMENTS = 3;
 
+export type TournamentEngineLifecycle = "completed" | "live";
+
 export const TOURNAMENT_ENGINE_CONFIG = {
   mpl_id_s18: {
     engineId: "mpl_id_s18",
+    status: "completed" as TournamentEngineLifecycle,
     pages: [
       "MPL/Indonesia/Season_18/Regular_Season",
       "MPL/Indonesia/Season_18/Playoffs"
@@ -12,6 +15,7 @@ export const TOURNAMENT_ENGINE_CONFIG = {
   },
   mpl_ph_s18: {
     engineId: "mpl_ph_s18",
+    status: "completed" as TournamentEngineLifecycle,
     pages: [
       "MPL/Philippines/Season_18/Regular_Season",
       "MPL/Philippines/Season_18/Playoffs"
@@ -19,6 +23,7 @@ export const TOURNAMENT_ENGINE_CONFIG = {
   },
   mct_2026: {
     engineId: "mct_2026",
+    status: "completed" as TournamentEngineLifecycle,
     pages: [
       "MCT/2026/Southeast_Asia/Group_Stage",
       "MCT/2026/Southeast_Asia/Last_Chance_Qualifier",

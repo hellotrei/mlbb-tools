@@ -10,6 +10,7 @@
     "worker:dev": "pnpm --filter @mlbb/worker dev",
     "worker:health": "bash ./scripts/worker-health.sh",
     "meta:refresh": "node ./scripts/refresh-hero-meta.mjs",
+    "tournament:sync": "tsx apps/api/src/scripts/sync-tournament-snapshots.ts",
     "infra:up": "docker compose -f infra/docker-compose.yml up -d",
     "infra:down": "docker compose -f infra/docker-compose.yml down",
     "db:migrate": "pnpm --filter @mlbb/db migrate",

@@ -1,5 +1,6 @@
 import { cacheGet } from "./cache.js";
 import { TOURNAMENT_ENGINE_CONFIG } from "./tournament-engine-config.js";
+import { loadPersistedTournamentDataset } from "./tournament-snapshot-store.js";
 
 const COMMUNITY_VOTES_KEY = "community:votes";
 const COMMUNITY_FEEDBACK_KEY = "community:feedback:v1";
@@ -108,7 +109,7 @@ async function buildConsensusPrior(): Promise<ConsensusPrior> {
     cacheGet<VotePair[]>(COMMUNITY_VOTES_KEY),
     cacheGet<Record<string, { up?: number; down?: number }>>(COMMUNITY_FEEDBACK_KEY),
     ...engineConfigs.map((cfg) =>
-      cacheGet<PersistedDatasetLite>(`tournament:${cfg.engineId}:dataset:v2`)
+      loadPersistedTournamentDataset<PersistedDatasetLite>(cfg.engineId)
     )
   ]);
 

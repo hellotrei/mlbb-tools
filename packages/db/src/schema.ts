@@ -350,3 +350,20 @@ export const telegramSessions = pgTable(
     telegramSessionsExpiryIdx: index("telegram_sessions_expiry_idx").on(table.expiredAt)
   })
 );
+
+export const tournamentEngineSnapshots = pgTable(
+  "tournament_engine_snapshots",
+  {
+    engineId: varchar("engine_id", { length: 64 }).primaryKey(),
+    status: varchar("status", { length: 16 }).notNull().default("completed"),
+    pages: jsonb("pages").$type<string[]>().notNull().default([]),
+    totalMaps: integer("total_maps").notNull().default(0),
+    totalMatches: integer("total_matches").notNull().default(0),
+    datasetJson: jsonb("dataset_json").$type<Record<string, unknown>>().notNull(),
+    generatedAt: timestamp("generated_at", { withTimezone: true }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow()
+  },
+  (table) => ({
+    tournamentEngineSnapshotsStatusIdx: index("tournament_engine_snapshots_status_idx").on(table.status)
+  })
+);

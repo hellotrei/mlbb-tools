@@ -18,6 +18,7 @@ import {
 import { cacheGet, cacheSet } from "./cache.js";
 import { loadConsensusPrior, resolveHierarchicalSynergy, type ConsensusPrior } from "./consensus-prior.js";
 import { TOURNAMENT_ENGINE_CONFIG } from "./tournament-engine-config.js";
+import { loadPersistedTournamentDataset } from "./tournament-snapshot-store.js";
 
 const L1_TTL_MS = 5 * 60 * 1000;
 const L2_TTL_SECONDS = 1800;
@@ -277,7 +278,7 @@ export async function getTopMetaCompositions(
         .from(synergyMatrix)
         .where(and(eq(synergyMatrix.timeframe, "7d"), ne(synergyMatrix.heroMlid, synergyMatrix.synergyMlid))),
       loadConsensusPrior(),
-      ...engineConfigs.map((cfg) => cacheGet<PersistedDatasetLite>(`tournament:${cfg.engineId}:dataset:v2`))
+      ...engineConfigs.map((cfg) => loadPersistedTournamentDataset<PersistedDatasetLite>(cfg.engineId))
     ]);
 
   const heroByMlid = new Map<number, HeroRecord>();

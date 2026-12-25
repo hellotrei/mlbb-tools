@@ -25,6 +25,11 @@ import {
 } from "@mlbb/shared";
 import { cacheGet, cacheSet } from "./cache.js";
 import {
+  hasPostgresTournamentSnapshot,
+  loadPersistedTournamentDatasetWithSource,
+  savePersistedTournamentDataset
+} from "./tournament-snapshot-store.js";
+import {
   loadConsensusPrior,
   resolveHierarchicalCounter,
   resolveHierarchicalSynergy,
@@ -34,6 +39,7 @@ import {
 export type TournamentEngineConfig = {
   pages: readonly string[];
   engineId: string;
+  status?: "completed" | "live";
 };
 
 type EngineReadiness = "empty" | "limited" | "ready";
@@ -1871,12 +1877,43 @@ function heroRefsFromMlids(dataset: TournamentDataset, mlids: number[]) {
 
 export function createTournamentEngine(config: TournamentEngineConfig) {
   const { pages, engineId } = config;
-  const persistedDatasetCacheKey = `tournament:${engineId}:dataset:v2`;
+  const lifecycleStatus: "completed" | "live" = config.status ?? "live";
+  const isCompleted = lifecycleStatus === "completed";
   const persistedUpstreamStateCacheKey = `tournament:${engineId}:upstream:v1`;
 
   let datasetCache: { expiresAt: number; data: TournamentDataset } | null = null;
   let datasetPending: Promise<TournamentDataset> | null = null;
   let upstreamStateCache: { expiresAt: number; data: UpstreamState } | null = null;
+  let syncedToPostgres = false;
+  let postgresBackfillPending: Promise<void> | null = null;
+
+  function ensurePostgresBackfill(persisted: PersistedTournamentDataset, hydrated: TournamentDataset) {
+    if (syncedToPostgres || postgresBackfillPending) return;
+    postgresBackfillPending = hasPostgresTournamentSnapshot(engineId)
+      .then(async (exists) => {
+        if (exists) {
+          syncedToPostgres = true;
+          return;
+        }
+        await savePersistedTournamentDataset({
+          engineId,
+          status: lifecycleStatus,
+          pages,
+          totalMaps: hydrated.totalMaps,
+          totalMatches: hydrated.matches.length,
+          generatedAt: hydrated.generatedAt,
+          dataset: persisted
+        });
+        syncedToPostgres = true;
+        console.info(`[tournament-snapshot] backfilled ${engineId} from Redis to PostgreSQL (${hydrated.totalMaps} maps)`);
+      })
+      .catch((error) => {
+        console.warn(`[tournament-snapshot] backfill failed for ${engineId}:`, error);
+      })
+      .finally(() => {
+        postgresBackfillPending = null;
+      });
+  }
 
   function getMemoryCachedDataset() {
     return datasetCache?.data ?? null;
@@ -1889,13 +1926,21 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
     }
 
     try {
-      const persistedDataset = await cacheGet<PersistedTournamentDataset>(persistedDatasetCacheKey);
-      if (!persistedDataset) {
+      const result = await loadPersistedTournamentDatasetWithSource<PersistedTournamentDataset>(engineId);
+      if (!result) {
         return null;
       }
 
-      const hydratedDataset = deserializeDataset(persistedDataset);
-      datasetCache = { expiresAt: Date.now() + STATUS_TTL_MS, data: hydratedDataset };
+      const hydratedDataset = deserializeDataset(result.dataset);
+      if (result.source === "postgres") {
+        syncedToPostgres = true;
+      } else {
+        ensurePostgresBackfill(result.dataset, hydratedDataset);
+      }
+      datasetCache = {
+        expiresAt: isCompleted ? Number.POSITIVE_INFINITY : Date.now() + STATUS_TTL_MS,
+        data: hydratedDataset
+      };
       return hydratedDataset;
     } catch {
       return null;
@@ -1975,18 +2020,34 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
     }
     datasetPending = buildDataset(pages)
       .then(async (data) => {
-        datasetCache = { expiresAt: Date.now() + CACHE_TTL_MS, data };
+        datasetCache = {
+          expiresAt: isCompleted ? Number.POSITIVE_INFINITY : Date.now() + CACHE_TTL_MS,
+          data
+        };
+        const serialized = serializeDataset(data);
         await Promise.all([
-          cacheSet(persistedDatasetCacheKey, serializeDataset(data), PERSISTED_DATASET_TTL_SECONDS),
+          savePersistedTournamentDataset({
+            engineId,
+            status: lifecycleStatus,
+            pages,
+            totalMaps: data.totalMaps,
+            totalMatches: data.matches.length,
+            generatedAt: data.generatedAt,
+            dataset: serialized
+          }),
           persistUpstreamState(true, null)
         ]);
+        syncedToPostgres = true;
         return data;
       })
       .catch(async (error) => {
         await persistUpstreamState(false, error instanceof Error ? error.message : `${engineId} dataset is unavailable.`);
         const staleDataset = await getCachedDataset();
         if (staleDataset) {
-          datasetCache = { expiresAt: Date.now() + STATUS_TTL_MS, data: staleDataset };
+          datasetCache = {
+            expiresAt: isCompleted ? Number.POSITIVE_INFINITY : Date.now() + STATUS_TTL_MS,
+            data: staleDataset
+          };
           return staleDataset;
         }
         throw error;
@@ -1997,12 +2058,22 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
     return datasetPending;
   }
 
+  async function forceRefresh() {
+    datasetCache = null;
+    return triggerBackgroundRefresh();
+  }
+
   async function getDataset() {
     if (datasetCache && datasetCache.expiresAt > Date.now()) {
       return datasetCache.data;
     }
     const persisted = await getCachedDataset();
     if (persisted) {
+      if (isCompleted) {
+        // Completed tournaments are permanently frozen in PostgreSQL — never re-scrape.
+        datasetCache = { expiresAt: Number.POSITIVE_INFINITY, data: persisted };
+        return persisted;
+      }
       datasetCache = { expiresAt: Date.now() + STATUS_TTL_MS, data: persisted };
       const ageMs = Date.now() - Date.parse(persisted.generatedAt);
       if (!Number.isFinite(ageMs) || ageMs > CACHE_TTL_MS) {
@@ -2018,6 +2089,9 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
     const upstreamState = await getCachedUpstreamState();
 
     if (staleDataset) {
+      if (isCompleted) {
+        return buildStatusFromDataset(staleDataset, true, null);
+      }
       return buildStatusFromDataset(staleDataset, upstreamState?.upstreamHealthy ?? null, upstreamState?.reason ?? null);
     }
 
@@ -3275,6 +3349,7 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
     analyzeDraft,
     matchupDraft,
     getPostmatchIntelligence,
-    getTeamScouting
+    getTeamScouting,
+    forceRefresh
   };
 }
