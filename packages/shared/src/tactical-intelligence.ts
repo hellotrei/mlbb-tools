@@ -127,6 +127,16 @@ export interface FullDraftTacticalBrief {
   itemPlan: MatchupItemCounterPlan;
 }
 
+export interface HeroItemCounter {
+  id: string;
+  name: string;
+  price: number;
+  imageUrl: string;
+  tag: LocalizedText;
+  roleLabel: LocalizedText;
+  reason: LocalizedText;
+}
+
 // ── Curated MLBB Hero Tactical Traits (lowercase hero names for resilience) ──
 
 const HEAVY_HEAL_SHIELD_HEROES = new Set([
@@ -151,10 +161,16 @@ const MAGIC_BURST_HEROES = new Set([
   "nana", "faramis", "odette", "guinevere"
 ]);
 
+const MAGIC_ONLY_HEROES = new Set([
+  "natan", "kimmy", "karina", "gusion", "aamon", "harley", "joy", "julian",
+  "guinevere", "silvanna", "edith", "gatotkaca", "belerick", "hylos", "johnson",
+  "gloo", "esmeralda", "alice", "selena", "kaja", "carmilla", "baxia", "harith"
+]);
+
 const PHYS_BASIC_DPS_HEROES = new Set([
   "miya", "layla", "moskov", "claude", "karrie", "wanwan", "melissa",
-  "irithel", "hanabi", "bruno", "beatrix", "popol and kupa", "natan",
-  "obsidia", "ixia", "brody", "clint", "lesley", "roger", "sun", "zilong",
+  "irithel", "hanabi", "bruno", "popol and kupa",
+  "obsidia", "ixia", "roger", "sun", "zilong",
   "argus", "freya", "aulus", "masha", "thamuz", "badang", "ling"
 ]);
 
@@ -162,7 +178,7 @@ const PHYS_SKILL_BURST_HEROES = new Set([
   "fanny", "lancelot", "hayabusa", "saber", "nolan", "hirara", "ling",
   "helcurt", "natalia", "benedetta", "paquito", "chou", "dyrroth", "yu zhong",
   "lapu-lapu", "khaleed", "arlott", "yin", "suyou", "lukas", "alucard",
-  "martis", "granger", "brody", "clint", "yi sun-shin", "bane", "x.borg"
+  "martis", "granger", "brody", "clint", "beatrix", "yi sun-shin", "bane", "x.borg", "aldous", "sora"
 ]);
 
 const HEAVY_CC_HEROES = new Set([
@@ -312,8 +328,783 @@ const ITEM_CATALOG = {
     name: "Immortality",
     price: 2120,
     imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/8/84/Immortality.png"
+  },
+  guardian_helmet: {
+    id: "guardian_helmet",
+    name: "Guardian Helmet",
+    price: 2500,
+    imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/a/a3/Guardian_Helmet.png"
+  },
+  queens_wings: {
+    id: "queens_wings",
+    name: "Queen's Wings",
+    price: 2250,
+    imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/f/f4/Queen%27s_Wings.png"
+  },
+  chastise_pauldron: {
+    id: "chastise_pauldron",
+    name: "Chastise Pauldron",
+    price: 2100,
+    imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/2/2f/Chastise_Pauldron.png"
+  },
+  brute_force: {
+    id: "brute_force",
+    name: "Brute Force Breastplate",
+    price: 2070,
+    imageUrl: "https://static.wikia.nocookie.net/mobile-legends/images/f/f6/Brute_Force_Breastplate.png"
   }
 } as const;
+
+type ItemKey = keyof typeof ITEM_CATALOG;
+
+type CounterRecipeSlot = {
+  item: ItemKey;
+  tag: LocalizedText;
+  roleLabel: LocalizedText;
+  reason: LocalizedText;
+};
+
+const COUNTER_RECIPES = {
+  magic_mm_dps: [
+    {
+      item: "radiant_armor",
+      tag: { id: "Tahan Magic DPS", en: "Anti Magic DPS" },
+      roleLabel: { id: "Tank / Fighter", en: "Tank / Fighter" },
+      reason: { id: "Stack Magic Defense cepat untuk meredam serangan Magic beruntun.", en: "Stacks Magic Defense rapidly against rapid basic-attack Magic ticks." }
+    },
+    {
+      item: "athena_shield",
+      tag: { id: "Tahan Burst Magic", en: "Anti Magic Burst" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: { id: "Kurangi 25% damage Magic seketika saat terkena combo skill/ulti.", en: "Instantly cuts Magic damage by 25% against skill/ulti burst." }
+    },
+    {
+      item: "rose_gold_meteor",
+      tag: { id: "Shield Magic", en: "Magic Shield" },
+      roleLabel: { id: "MM / Fighter", en: "MM / Fighter" },
+      reason: { id: "Berikan shield & Magic Defense agar core tetap selamat saat duel (Wind of Nature tidak mempan lawan Magic).", en: "Provides shield & Magic Def to survive duels (Wind of Nature does not block Magic)." }
+    }
+  ],
+  true_dmg_aspd: [
+    {
+      item: "dominance_ice",
+      tag: { id: "Potong ASPD", en: "Cut ASPD" },
+      roleLabel: { id: "Tank / Roam / EXP", en: "Tank / Roam / EXP" },
+      reason: { id: "Perlambat Attack Speed sehingga pasif True Damage tidak cepat meledak.", en: "Slows Attack Speed so %HP True Damage passive procs far less often." }
+    },
+    {
+      item: "guardian_helmet",
+      tag: { id: "Tahan True Dmg", en: "Vs True Dmg" },
+      roleLabel: { id: "Tank / EXP", en: "Tank / EXP" },
+      reason: { id: "HP ekstra & regen membantu bertahan saat Armor ditembus True Damage.", en: "High HP pool & regen help survive True Damage that ignores Armor." }
+    },
+    {
+      item: "wind_of_nature",
+      tag: { id: "Kebal Hit Fisik", en: "Phys Immune" },
+      roleLabel: { id: "Marksman", en: "Marksman" },
+      reason: { id: "Aktifkan saat duel 1v1 untuk menahan komponen damage fisik & menang trade.", en: "Activate in 1v1 duels to block physical hits and win trades." }
+    }
+  ],
+  true_dmg_crit: [
+    {
+      item: "guardian_helmet",
+      tag: { id: "Tahan True Dmg", en: "Vs True Dmg" },
+      roleLabel: { id: "Tank / EXP", en: "Tank / EXP" },
+      reason: { id: "Tambahan HP besar meredam tembakan True Damage yang menembus Armor.", en: "Large HP pool absorbs sniper True Damage that bypasses Armor." }
+    },
+    {
+      item: "blade_armor",
+      tag: { id: "Potong Crit", en: "Anti-Crit" },
+      roleLabel: { id: "Tank / Fighter", en: "Tank / Fighter" },
+      reason: { id: "Kurangi damage Critical dari tembakan pasif jarak jauh.", en: "Cuts Critical damage amplification from long-range passive shots." }
+    },
+    {
+      item: "wind_of_nature",
+      tag: { id: "Anti-Snipe", en: "Anti-Snipe" },
+      roleLabel: { id: "Marksman", en: "Marksman" },
+      reason: { id: "Bantu core tahan follow-up & duel jarak dekat sebelum kena tembakan kedua.", en: "Helps carries survive follow-up trades before the second sniper shot." }
+    }
+  ],
+  phys_mm_skill: [
+    {
+      item: "antique_cuirass",
+      tag: { id: "Redam Skill Burst", en: "Anti Skill Burst" },
+      roleLabel: { id: "Tank / Fighter", en: "Tank / Fighter" },
+      reason: { id: "Turunkan Physical Attack musuh setiap kali terkena burst skill.", en: "Reduces enemy Physical Attack whenever hit by skill combos." }
+    },
+    {
+      item: "wind_of_nature",
+      tag: { id: "Kebal Fisik 2d", en: "2s Phys Immune" },
+      roleLabel: { id: "Marksman", en: "Marksman" },
+      reason: { id: "Gagalkan burst fisik & ulti jarak jauh secara penuh selama 2 detik.", en: "Completely negates physical skill burst & finisher ultimates for 2s." }
+    },
+    {
+      item: "queens_wings",
+      tag: { id: "Tahan Execute", en: "Anti-Execute" },
+      roleLabel: { id: "Fighter / Core", en: "Fighter / Core" },
+      reason: { id: "Damage reduction saat HP rendah mencegah mati oleh ulti execute.", en: "Low-HP damage reduction stops finisher ultimates from executing you." }
+    }
+  ],
+  mm_ulti_immune: [
+    {
+      item: "winter_crown",
+      tag: { id: "Batalin Ulti", en: "Cancel Ulti" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: { id: "Beku 2 detik saat ulti musuh aktif untuk membuang seluruh durasi serangannya.", en: "Freeze for 2s when their ultimate activates to waste its full duration." }
+    },
+    {
+      item: "wind_of_nature",
+      tag: { id: "Kebal Ulti", en: "Block Ulti" },
+      roleLabel: { id: "Marksman", en: "Marksman" },
+      reason: { id: "Aktifkan tepat saat ulti dibuka agar kebal 100% dari damage fisik.", en: "Pop right as the ultimate begins to negate 100% of its physical damage." }
+    },
+    {
+      item: "dominance_ice",
+      tag: { id: "Potong ASPD", en: "Cut ASPD" },
+      roleLabel: { id: "Tank / Roam", en: "Tank / Roam" },
+      reason: { id: "Perlambat Attack Speed & potong lifesteal agar sulit membuka mark/stack.", en: "Slows Attack Speed & lifesteal so they struggle to unlock marks/stacks." }
+    }
+  ],
+  mm_dhs_ulti: [
+    {
+      item: "dominance_ice",
+      tag: { id: "Potong ASPD", en: "Cut ASPD" },
+      roleLabel: { id: "Tank / Roam", en: "Tank / Roam" },
+      reason: { id: "Kurangi kecepatan tembak Blazing Duet & efek lifesteal DHS.", en: "Reduces Blazing Duet fire rate and Demon Hunter Sword lifesteal." }
+    },
+    {
+      item: "antique_cuirass",
+      tag: { id: "Redam Ulti", en: "Blunt Ulti" },
+      roleLabel: { id: "Tank / Fighter", en: "Tank / Fighter" },
+      reason: { id: "Langsung tumpuk pengurangan Physical Attack saat terkena multi-hit ulti.", en: "Instantly stacks Physical Attack reduction during multi-hit ultimate." }
+    },
+    {
+      item: "wind_of_nature",
+      tag: { id: "Kebal Duet", en: "Block Duet" },
+      roleLabel: { id: "Marksman", en: "Marksman" },
+      reason: { id: "Batalin seluruh burst fisik saat dive ke backline tim.", en: "Negates the entire physical burst when diving your backline." }
+    }
+  ],
+  mm_crit_basic: [
+    {
+      item: "blade_armor",
+      tag: { id: "Pantul Crit", en: "Reflect Crit" },
+      roleLabel: { id: "Tank / Roam", en: "Tank / Roam" },
+      reason: { id: "Potong damage Crit 20% sekaligus pantulkan basic attack balik ke MM.", en: "Cuts Crit damage by 20% and reflects basic attacks right back." }
+    },
+    {
+      item: "dominance_ice",
+      tag: { id: "Potong ASPD", en: "Cut ASPD" },
+      roleLabel: { id: "Tank / EXP", en: "Tank / EXP" },
+      reason: { id: "Turunkan Attack Speed & lifesteal saat teamfight late game.", en: "Cuts Attack Speed & lifesteal during late-game teamfights." }
+    },
+    {
+      item: "wind_of_nature",
+      tag: { id: "Duel MM", en: "MM Duel" },
+      roleLabel: { id: "Marksman", en: "Marksman" },
+      reason: { id: "Kunci kemenangan duel 1v1 antar Marksman di late game.", en: "Wins late-game 1v1 Marksman duels with 2s physical immunity." }
+    }
+  ],
+  mm_aspd_shield: [
+    {
+      item: "dominance_ice",
+      tag: { id: "Potong ASPD & Shield", en: "Cut ASPD & Shield" },
+      roleLabel: { id: "Tank / Roam", en: "Tank / Roam" },
+      reason: { id: "Perlambat Attack Speed sekaligus potong shield & lifesteal hingga 50%.", en: "Slows Attack Speed while cutting shields & lifesteal by 50%." }
+    },
+    {
+      item: "blade_armor",
+      tag: { id: "Pantul Basic Atk", en: "Reflect DPS" },
+      roleLabel: { id: "Tank / Fighter", en: "Tank / Fighter" },
+      reason: { id: "Armor tinggi & refleksi damage menghukum spam basic attack cepat.", en: "High armor & damage reflection punish rapid basic-attack spam." }
+    },
+    {
+      item: "wind_of_nature",
+      tag: { id: "Kebal Fisik", en: "Phys Immune" },
+      roleLabel: { id: "Marksman", en: "Marksman" },
+      reason: { id: "Menahan burst basic attack cepat saat duel atau teamfight.", en: "Blocks rapid physical DPS during duels and teamfights." }
+    }
+  ],
+  mm_cc_trap: [
+    {
+      item: "tough_boots",
+      tag: { id: "Kurangi Stun", en: "Cut Stun 30%" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: { id: "Persingkat durasi stun/immobilize dari trap & gigitan Kupa.", en: "Shortens stun & immobilize duration from traps and Kupa bite." }
+    },
+    {
+      item: "antique_cuirass",
+      tag: { id: "Redam Burst", en: "Blunt Burst" },
+      roleLabel: { id: "Tank / Fighter", en: "Tank / Fighter" },
+      reason: { id: "Kurangi Physical Attack saat terkena combo skill di early–mid.", en: "Slashes Physical Attack during early-mid skill combos." }
+    },
+    {
+      item: "wind_of_nature",
+      tag: { id: "Duel Fisik", en: "Phys Duel" },
+      roleLabel: { id: "Marksman", en: "Marksman" },
+      reason: { id: "Kebal serangan fisik selama 2 detik untuk balikkan duel lane.", en: "2s physical immunity turns lane and skirmish duels around." }
+    }
+  ],
+  mage_cc_burst: [
+    {
+      item: "athena_shield",
+      tag: { id: "Tahan 1-Combo", en: "Anti 1-Combo" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: { id: "Redam 25% damage Magic seketika agar tidak mati dalam 1 combo bush.", en: "Instant 25% Magic damage cut stops instant bush 1-shot combos." }
+    },
+    {
+      item: "tough_boots",
+      tag: { id: "Kurangi Stun", en: "Cut CC 30%" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: { id: "Persingkat durasi stun/freeze agar sempat keluar sebelum follow-up ulti.", en: "Cuts stun/freeze duration so you can escape before burst follow-up." }
+    },
+    {
+      item: "rose_gold_meteor",
+      tag: { id: "Shield Selamat", en: "Clutch Shield" },
+      roleLabel: { id: "MM / Fighter", en: "MM / Fighter" },
+      reason: { id: "Shield otomatis aktif saat HP kritis terkena burst Magic.", en: "Auto-triggers a Magic shield when burst drops you low." }
+    }
+  ],
+  mage_artillery_burst: [
+    {
+      item: "athena_shield",
+      tag: { id: "Tahan Burst Jauh", en: "Anti-Artillery" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: { id: "Item wajib nomor 1 untuk meredam poke & ulti Magic jarak jauh.", en: "Top-priority shield to absorb long-range Magic poke & ultimates." }
+    },
+    {
+      item: "rose_gold_meteor",
+      tag: { id: "Anti-Execute", en: "Anti-Execute" },
+      roleLabel: { id: "MM / Fighter", en: "MM / Fighter" },
+      reason: { id: "Menahan tembakan finishing jarak jauh ketika HP sudah sekarat.", en: "Saves you from long-range sniper finishers when low HP." }
+    },
+    {
+      item: "winter_crown",
+      tag: { id: "Hindari Ulti", en: "Dodge Ulti" },
+      roleLabel: { id: "Mage / Core", en: "Mage / Core" },
+      reason: { id: "Freeze tepat saat terkena target ulti di teamfight Lord.", en: "Freeze on incoming ultimate barrages during Lord fights." }
+    }
+  ],
+  mage_dps_burn: [
+    {
+      item: "radiant_armor",
+      tag: { id: "Tahan Magic Cicil", en: "Anti Magic DPS" },
+      roleLabel: { id: "Tank / Fighter", en: "Tank / Fighter" },
+      reason: { id: "Stack Magic Defense otomatis tiap terkena hit Magic bertubi-tubi.", en: "Auto-stacks Magic Defense against rapid continuous Magic ticks." }
+    },
+    {
+      item: "athena_shield",
+      tag: { id: "Def Magic Ekstra", en: "Extra Magic Def" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: { id: "Tambahan proteksi Magic bila burst awal masih terasa sakit.", en: "Extra Magic mitigation when paired with upfront burst." }
+    },
+    {
+      item: "winter_crown",
+      tag: { id: "Hindari Ulti", en: "Dodge Ulti" },
+      roleLabel: { id: "Mage / Core", en: "Mage / Core" },
+      reason: { id: "Beku 2 detik di tengah area ulti untuk keluar dengan aman.", en: "Freeze 2s inside channeled AoE ultimates to survive safely." }
+    }
+  ],
+  mage_cc_dps: [
+    {
+      item: "tough_boots",
+      tag: { id: "Kurangi Slow/CC", en: "Cut Slow/CC" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: { id: "Kurangi durasi slow, knockback, dan stun agar tidak terkunci terus.", en: "Cuts slow, knockback, and stun durations so you are not perma-locked." }
+    },
+    {
+      item: "radiant_armor",
+      tag: { id: "Tahan Cicilan", en: "Anti-Poke DPS" },
+      roleLabel: { id: "Tank / Fighter", en: "Tank / Fighter" },
+      reason: { id: "Sangat efektif menahan burn & skill Magic spam berulang.", en: "Highly effective against repeated Magic burn & poke spam." }
+    },
+    {
+      item: "athena_shield",
+      tag: { id: "Tahan Combo", en: "Anti-Combo" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: { id: "Serap ledakan awal sebelum tim musuh sempat follow-up.", en: "Absorbs initial spell burst before enemy follow-up lands." }
+    }
+  ],
+  magic_sustain: [
+    {
+      item: "dominance_ice",
+      tag: { id: "Potong Heal/Shield", en: "Cut Heal/Shield" },
+      roleLabel: { id: "Tank / Roam / EXP", en: "Tank / Roam / EXP" },
+      reason: { id: "Potong regen darah & shield tebal musuh hingga 50% di jarak dekat.", en: "Cuts heavy Magic lifesteal & shields by 50% in close range." }
+    },
+    {
+      item: "radiant_armor",
+      tag: { id: "Tahan Magic DPS", en: "Anti Magic DPS" },
+      roleLabel: { id: "Tank / Fighter", en: "Tank / Fighter" },
+      reason: { id: "Redam damage Magic berkelanjutan selama fight panjang.", en: "Blunts sustained Magic damage across extended skirmishes." }
+    },
+    {
+      item: "glowing_wand",
+      tag: { id: "Anti-Regen Mage", en: "Mage Anti-Heal" },
+      roleLabel: { id: "Mage / Mid", en: "Mage / Mid" },
+      reason: { id: "Bakar HP sekaligus terapkan Anti-Heal dari jarak aman.", en: "Burns HP while applying Anti-Heal safely from range." }
+    }
+  ],
+  magic_assassin_burst: [
+    {
+      item: "athena_shield",
+      tag: { id: "Tahan 1-Combo", en: "Anti 1-Combo" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: { id: "Gagalkan burst Magic instan agar assassin tidak dapat reset kill.", en: "Prevents instant Magic 1-shots so the assassin cannot chain resets." }
+    },
+    {
+      item: "winter_crown",
+      tag: { id: "Hindari Burst", en: "Dodge Burst" },
+      roleLabel: { id: "Mage / Core", en: "Mage / Core" },
+      reason: { id: "Freeze saat mark/combo masuk untuk membuang seluruh skill musuh.", en: "Freeze on incoming mark/dagger combo to waste their entire kit." }
+    },
+    {
+      item: "rose_gold_meteor",
+      tag: { id: "Shield Magic", en: "Magic Shield" },
+      roleLabel: { id: "MM / Fighter", en: "MM / Fighter" },
+      reason: { id: "Shield Magic otomatis saat HP kritis (Wind of Nature tidak mempan).", en: "Clutch Magic shield at low HP (Wind of Nature does not block Magic)." }
+    }
+  ],
+  magic_assassin_multi: [
+    {
+      item: "radiant_armor",
+      tag: { id: "Tahan Multi-Hit", en: "Anti Multi-Hit" },
+      roleLabel: { id: "Tank / Fighter", en: "Tank / Fighter" },
+      reason: { id: "Setiap kartu/shard/dash Magic langsung mengisi stack Magic Defense.", en: "Every rapid Magic hit immediately stacks Magic Defense." }
+    },
+    {
+      item: "winter_crown",
+      tag: { id: "Gagalkan Ulti", en: "Cancel Ulti" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: { id: "Beku tepat sebelum ledakan ulti (Deadly Magic / Endless Shards).", en: "Freeze right before ultimate detonation to nullify the finisher." }
+    },
+    {
+      item: "athena_shield",
+      tag: { id: "Tahan Finisher", en: "Anti-Finisher" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: { id: "Kurangi damage ledakan akhir sebesar 25% agar tetap hidup.", en: "Reduces burst detonation damage by 25% to keep you alive." }
+    }
+  ],
+  phys_assassin_lock: [
+    {
+      item: "wind_of_nature",
+      tag: { id: "Kebal Ulti Fisik", en: "Block Phys Ulti" },
+      roleLabel: { id: "Marksman", en: "Marksman" },
+      reason: { id: "Aktifkan saat di-lock ulti untuk gagalkan 100% burst fisiknya.", en: "Activate on target-lock ultimate to block 100% physical burst." }
+    },
+    {
+      item: "winter_crown",
+      tag: { id: "Batalin Lock", en: "Cancel Lock" },
+      roleLabel: { id: "Mage / Core", en: "Mage / Core" },
+      reason: { id: "Beku 2 detik membatalkan shadow/lock ulti secara instan.", en: "2s stasis immediately cancels shadow/target-lock ultimates." }
+    },
+    {
+      item: "antique_cuirass",
+      tag: { id: "Redam Burst", en: "Blunt Burst" },
+      roleLabel: { id: "Tank / Fighter", en: "Tank / Fighter" },
+      reason: { id: "Kurangi Physical Attack musuh saat menerjang backline.", en: "Slashes enemy Physical Attack when diving your backline." }
+    }
+  ],
+  phys_assassin_skill: [
+    {
+      item: "antique_cuirass",
+      tag: { id: "Redam Skill Fisik", en: "Anti Skill Burst" },
+      roleLabel: { id: "Tank / Fighter", en: "Tank / Fighter" },
+      reason: { id: "Langsung pangkas Physical Attack dari spam skill/kabel musuh.", en: "Rapidly cuts enemy Physical Attack from repeated skill dives." }
+    },
+    {
+      item: "wind_of_nature",
+      tag: { id: "Kebal Fisik 2d", en: "2s Phys Immune" },
+      roleLabel: { id: "Marksman", en: "Marksman" },
+      reason: { id: "Beri 2 detik kebal fisik agar backline selamat dari combo dive.", en: "Grants 2s physical immunity so backline carries survive dives." }
+    },
+    {
+      item: "immortality",
+      tag: { id: "Nyawa 2", en: "Second Life" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: { id: "Paksa assassin kehabisan energi/cooldown saat bangun kembali.", en: "Forces the assassin out of energy/cooldowns on revive." }
+    }
+  ],
+  true_dmg_sustain: [
+    {
+      item: "guardian_helmet",
+      tag: { id: "Tahan True Dmg", en: "Vs True Dmg" },
+      roleLabel: { id: "Tank / EXP", en: "Tank / EXP" },
+      reason: { id: "HP ekstra tinggi menahan True Damage yang tidak mempan Armor.", en: "High HP pool absorbs True Damage that bypasses Armor." }
+    },
+    {
+      item: "dominance_ice",
+      tag: { id: "Potong Regen", en: "Anti-Heal" },
+      roleLabel: { id: "Tank / Roam", en: "Tank / Roam" },
+      reason: { id: "Potong spell vamp & regen 50% di tengah teamfight jarak dekat.", en: "Cuts spell vamp & sustain by 50% in melee brawls." }
+    },
+    {
+      item: "sea_halberd",
+      tag: { id: "Anti-Heal Fisik", en: "Phys Anti-Heal" },
+      roleLabel: { id: "MM / Fighter", en: "MM / Fighter" },
+      reason: { id: "Tambahan damage lawan HP tinggi + potong heal secara konsisten.", en: "Bonus damage vs higher HP + consistent Anti-Heal." }
+    }
+  ],
+  fighter_sustain: [
+    {
+      item: "dominance_ice",
+      tag: { id: "Potong Regen", en: "Anti-Heal" },
+      roleLabel: { id: "Tank / Roam / EXP", en: "Tank / Roam / EXP" },
+      reason: { id: "Item wajib untuk memotong spell vamp & lifesteal deras di war.", en: "Must-buy to slash heavy spell vamp & lifesteal in brawls." }
+    },
+    {
+      item: "sea_halberd",
+      tag: { id: "Anti-Heal Fisik", en: "Phys Anti-Heal" },
+      roleLabel: { id: "MM / Fighter", en: "MM / Fighter" },
+      reason: { id: "Tembus regen Fighter sekaligus beri bonus damage lawan HP lebih tebal.", en: "Cuts Fighter regen while granting bonus damage vs higher HP." }
+    },
+    {
+      item: "glowing_wand",
+      tag: { id: "Anti-Heal + Burn", en: "Anti-Heal + Burn" },
+      roleLabel: { id: "Mage / Mid", en: "Mage / Mid" },
+      reason: { id: "Bakar HP Fighter sustain & kurangi regennya dari jarak aman.", en: "Burns sustain Fighters while applying Anti-Heal safely from range." }
+    }
+  ],
+  fighter_armor_shred: [
+    {
+      item: "antique_cuirass",
+      tag: { id: "Redam Skill", en: "Blunt Skill" },
+      roleLabel: { id: "Tank / Fighter", en: "Tank / Fighter" },
+      reason: { id: "Kurangi Physical Attack (efektif walau Armor ditembus 75%).", en: "Reduces enemy Physical Attack directly even through 75% armor shred." }
+    },
+    {
+      item: "dominance_ice",
+      tag: { id: "Potong Regen", en: "Anti-Heal" },
+      roleLabel: { id: "Tank / EXP", en: "Tank / EXP" },
+      reason: { id: "Hentikan sustain lifesteal pasifnya saat duel lane 1v1.", en: "Shuts down passive lifesteal sustain in 1v1 lane trades." }
+    },
+    {
+      item: "wind_of_nature",
+      tag: { id: "Kebal Burst", en: "Block Burst" },
+      roleLabel: { id: "Marksman", en: "Marksman" },
+      reason: { id: "Gagalkan ledakan ulti fisik setelah terkena shred armor.", en: "Negates the physical finisher ultimate after armor shred." }
+    }
+  ],
+  fighter_aspd: [
+    {
+      item: "dominance_ice",
+      tag: { id: "Potong ASPD", en: "Cut ASPD" },
+      roleLabel: { id: "Tank / Roam / EXP", en: "Tank / Roam / EXP" },
+      reason: { id: "Perlambat Attack Speed & lifesteal duel secara drastis.", en: "Severely slows Attack Speed & duel lifesteal." }
+    },
+    {
+      item: "blade_armor",
+      tag: { id: "Pantul Hit", en: "Reflect Hits" },
+      roleLabel: { id: "Tank / Fighter", en: "Tank / Fighter" },
+      reason: { id: "Pantulkan serangan basic attack cepat (efektif juga lawan klon/DPS).", en: "Reflects rapid basic attacks right back at DPS brawlers." }
+    },
+    {
+      item: "wind_of_nature",
+      tag: { id: "Kebal Fisik", en: "Phys Immune" },
+      roleLabel: { id: "Marksman", en: "Marksman" },
+      reason: { id: "Kebal 2 detik untuk membunuh Fighter saat dia maju all-in.", en: "2s immunity lets carries kite and punish all-in dives." }
+    }
+  ],
+  fighter_magic_cc: [
+    {
+      item: "tough_boots",
+      tag: { id: "Kurangi Stun", en: "Cut Stun 30%" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: { id: "Persingkat durasi knock-up/lock agar cepat keluar dari combo.", en: "Shortens knock-up/lockdown so you escape before full combo." }
+    },
+    {
+      item: "radiant_armor",
+      tag: { id: "Tahan Magic DPS", en: "Anti Magic DPS" },
+      roleLabel: { id: "Tank / Fighter", en: "Tank / Fighter" },
+      reason: { id: "Redam damage Magic beruntun dari ulti & basic attack Magic.", en: "Mitigates multi-hit Magic ultimates and enhanced Magic attacks." }
+    },
+    {
+      item: "athena_shield",
+      tag: { id: "Tahan Burst", en: "Anti-Burst" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: { id: "Serap 25% damage Magic awal ketika terkena lompatan/lock.", en: "Absorbs 25% upfront Magic burst when caught by engage." }
+    }
+  ],
+  fighter_combo: [
+    {
+      item: "antique_cuirass",
+      tag: { id: "Redam Combo", en: "Blunt Combo" },
+      roleLabel: { id: "Tank / Fighter", en: "Tank / Fighter" },
+      reason: { id: "Turunkan Physical Attack dari rangkaian skill combo berturut-turut.", en: "Slashes Physical Attack across consecutive fighter skill combos." }
+    },
+    {
+      item: "tough_boots",
+      tag: { id: "Kurangi CC", en: "Cut CC 30%" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: { id: "Kurangi durasi stun/knock-back agar tidak terkunci combo penuh.", en: "Reduces stun/displacement so you can break out mid-combo." }
+    },
+    {
+      item: "queens_wings",
+      tag: { id: "Tahan Burst", en: "Anti-Burst" },
+      roleLabel: { id: "Fighter / Core", en: "Fighter / Core" },
+      reason: { id: "Damage reduction di HP rendah bikin combo musuh gagal membunuh.", en: "Low-HP damage reduction prevents full fighter combos from killing you." }
+    }
+  ],
+  healer_support: [
+    {
+      item: "dominance_ice",
+      tag: { id: "Potong Heal 50%", en: "Cut Heal 50%" },
+      roleLabel: { id: "Tank / Roam / EXP", en: "Tank / Roam / EXP" },
+      reason: { id: "Item wajib di slot ke-2 untuk memangkas heal & shield tim musuh.", en: "Must-buy 2nd item to cut enemy team healing & shields in half." }
+    },
+    {
+      item: "glowing_wand",
+      tag: { id: "Anti-Heal Mage", en: "Mage Anti-Heal" },
+      roleLabel: { id: "Mage / Mid", en: "Mage / Mid" },
+      reason: { id: "Terapkan efek Anti-Heal area ke seluruh musuh yang berkumpul.", en: "Applies AoE Anti-Heal to clustered enemies receiving heals." }
+    },
+    {
+      item: "sea_halberd",
+      tag: { id: "Anti-Heal Fisik", en: "Phys Anti-Heal" },
+      roleLabel: { id: "MM / Fighter", en: "MM / Fighter" },
+      reason: { id: "Wajib bagi core Physical agar damage tidak sia-sia tertutup heal.", en: "Essential for Physical carries so healing does not erase your DPS." }
+    }
+  ],
+  tank_magic_regen: [
+    {
+      item: "glowing_wand",
+      tag: { id: "Burn + Anti-Heal", en: "Burn + Anti-Heal" },
+      roleLabel: { id: "Mage / Mid", en: "Mage / Mid" },
+      reason: { id: "Bakar HP tebal sekaligus potong regen Tank Magic dengan sangat cepat.", en: "Burns massive HP pools while cutting Magic Tank regen rapidly." }
+    },
+    {
+      item: "radiant_armor",
+      tag: { id: "Tahan Magic Area", en: "Anti Magic AoE" },
+      roleLabel: { id: "Tank / Fighter", en: "Tank / Fighter" },
+      reason: { id: "Redam damage Magic area berulang di teamfight jarak dekat.", en: "Mitigates continuous close-range Magic AoE damage." }
+    },
+    {
+      item: "dominance_ice",
+      tag: { id: "Potong Regen", en: "Anti-Heal" },
+      roleLabel: { id: "Tank / Roam", en: "Tank / Roam" },
+      reason: { id: "Hentikan pemulihan HP saat Tank menempel atau menahan teamfight.", en: "Cuts sustain recovery while the Tank sticks to your team." }
+    }
+  ],
+  tank_hp_wall: [
+    {
+      item: "demon_hunter_sword",
+      tag: { id: "Rontokkan HP", en: "%HP Shred" },
+      roleLabel: { id: "MM / Fighter", en: "MM / Fighter" },
+      reason: { id: "Damage berdasarkan persen HP untuk merontokkan Tank super tebal.", en: "% current-HP damage melts massive Tank health pools." }
+    },
+    {
+      item: "wishing_lantern",
+      tag: { id: "Magic %HP", en: "Magic %HP" },
+      roleLabel: { id: "Mage / Mid", en: "Mage / Mid" },
+      reason: { id: "Bantu Mage menembus badan tebal Tank ber-HP tinggi.", en: "Gives Mages %HP burst to chunk high-health Tanks." }
+    },
+    {
+      item: "glowing_wand",
+      tag: { id: "Burn + Anti-Heal", en: "Burn + Anti-Heal" },
+      roleLabel: { id: "Mage / Mid", en: "Mage / Mid" },
+      reason: { id: "Bakar HP persen + kurangi regen Tank di war objektif.", en: "Applies %HP burn + Anti-Heal during objective fights." }
+    }
+  ],
+  tank_cc_engage: [
+    {
+      item: "tough_boots",
+      tag: { id: "Kurangi CC 30%", en: "Cut CC 30%" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: { id: "Persingkat durasi stun/set-up agar lebih mudah kabur dari montase CC.", en: "Shortens engage stun durations so you can escape CC chains." }
+    },
+    {
+      item: "winter_crown",
+      tag: { id: "Hindari Lock", en: "Dodge Lock" },
+      roleLabel: { id: "Mage / Core", en: "Mage / Core" },
+      reason: { id: "Freeze saat terkena hook/set-up ulti untuk membatalkan follow-up musuh.", en: "Freeze during set-up ultimates to deny enemy team follow-up." }
+    },
+    {
+      item: "malefic_roar",
+      tag: { id: "Tembus Armor", en: "Armor Pen" },
+      roleLabel: { id: "Physical DPS", en: "Physical DPS" },
+      reason: { id: "Tembus Physical Defense tinggi agar Tank depan cepat tumbang.", en: "Shreds high Physical Defense to bring down frontline Tanks fast." }
+    }
+  ]
+} as const satisfies Record<string, readonly [CounterRecipeSlot, CounterRecipeSlot, CounterRecipeSlot]>;
+
+type CounterRecipeKey = keyof typeof COUNTER_RECIPES;
+
+// Exact hero-to-mechanic counter profile mapping across all 134 MLBB heroes
+const HERO_COUNTER_RECIPE_MAP: Record<string, CounterRecipeKey> = {
+  // Marksmen (9 distinct profiles)
+  "natan": "magic_mm_dps",
+  "kimmy": "magic_mm_dps",
+  "karrie": "true_dmg_aspd",
+  "lesley": "true_dmg_crit",
+  "brody": "phys_mm_skill",
+  "granger": "phys_mm_skill",
+  "clint": "phys_mm_skill",
+  "beatrix": "phys_mm_skill",
+  "wanwan": "mm_ulti_immune",
+  "ixia": "mm_ulti_immune",
+  "claude": "mm_dhs_ulti",
+  "miya": "mm_crit_basic",
+  "layla": "mm_crit_basic",
+  "bruno": "mm_crit_basic",
+  "irithel": "mm_crit_basic",
+  "moskov": "mm_aspd_shield",
+  "hanabi": "mm_aspd_shield",
+  "melissa": "mm_aspd_shield",
+  "obsidia": "mm_aspd_shield",
+  "popol and kupa": "mm_cc_trap",
+
+  // Mages (5 distinct profiles)
+  "eudora": "mage_cc_burst",
+  "aurora": "mage_cc_burst",
+  "vale": "mage_cc_burst",
+  "kadita": "mage_cc_burst",
+  "nana": "mage_cc_burst",
+  "vexana": "mage_cc_burst",
+  "luo yi": "mage_cc_burst",
+  "pharsa": "mage_artillery_burst",
+  "novaria": "mage_artillery_burst",
+  "kagura": "mage_artillery_burst",
+  "xavier": "mage_artillery_burst",
+  "cecilion": "mage_artillery_burst",
+  "chang'e": "mage_dps_burn",
+  "yve": "mage_dps_burn",
+  "gord": "mage_dps_burn",
+  "cyclops": "mage_dps_burn",
+  "zhask": "mage_dps_burn",
+  "odette": "mage_dps_burn",
+  "lunox": "mage_dps_burn",
+  "valir": "mage_cc_dps",
+  "zhuxin": "mage_cc_dps",
+  "lylia": "mage_cc_dps",
+  "zetian": "mage_cc_dps",
+  "dori": "mage_cc_dps",
+  "alice": "magic_sustain",
+  "harith": "magic_sustain",
+  "esmeralda": "magic_sustain",
+  "faramis": "magic_sustain",
+  "valentina": "magic_sustain",
+
+  // Assassins (4 distinct profiles)
+  "karina": "magic_assassin_burst",
+  "gusion": "magic_assassin_burst",
+  "selena": "mage_cc_burst",
+  "harley": "magic_assassin_multi",
+  "aamon": "magic_assassin_multi",
+  "joy": "magic_assassin_multi",
+  "julian": "magic_assassin_multi",
+  "hayabusa": "phys_assassin_lock",
+  "saber": "phys_assassin_lock",
+  "helcurt": "phys_assassin_lock",
+  "yin": "phys_assassin_lock",
+  "fanny": "phys_assassin_skill",
+  "lancelot": "phys_assassin_skill",
+  "nolan": "phys_assassin_skill",
+  "ling": "phys_assassin_skill",
+  "hirara": "phys_assassin_skill",
+  "suyou": "phys_assassin_skill",
+  "benedetta": "phys_assassin_skill",
+  "natalia": "phys_assassin_skill",
+  "hanzo": "phys_assassin_skill",
+  "yi sun-shin": "phys_assassin_skill",
+  "roger": "phys_assassin_skill",
+
+  // Fighters (6 distinct profiles)
+  "alpha": "true_dmg_sustain",
+  "x.borg": "true_dmg_sustain",
+  "balmond": "true_dmg_sustain",
+  "martis": "true_dmg_sustain",
+  "dyrroth": "fighter_armor_shred",
+  "ruby": "fighter_sustain",
+  "yu zhong": "fighter_sustain",
+  "uranus": "fighter_sustain",
+  "terizla": "fighter_sustain",
+  "lapu-lapu": "fighter_sustain",
+  "khaleed": "fighter_sustain",
+  "phoveus": "fighter_sustain",
+  "alucard": "fighter_sustain",
+  "thamuz": "fighter_sustain",
+  "hilda": "fighter_sustain",
+  "lukas": "fighter_sustain",
+  "arlott": "fighter_sustain",
+  "cici": "fighter_sustain",
+  "bane": "fighter_sustain",
+  "sun": "fighter_aspd",
+  "argus": "fighter_aspd",
+  "zilong": "fighter_aspd",
+  "freya": "fighter_aspd",
+  "aulus": "fighter_aspd",
+  "masha": "fighter_aspd",
+  "badang": "fighter_aspd",
+  "guinevere": "fighter_magic_cc",
+  "silvanna": "fighter_magic_cc",
+  "edith": "fighter_magic_cc",
+  "aldous": "phys_assassin_lock",
+  "paquito": "fighter_combo",
+  "chou": "fighter_combo",
+  "jawhead": "fighter_combo",
+  "leomord": "fighter_combo",
+  "minsitthar": "fighter_combo",
+  "sora": "fighter_combo",
+
+  // Supports & Tanks (4 distinct profiles)
+  "estes": "healer_support",
+  "floryn": "healer_support",
+  "rafaela": "healer_support",
+  "angela": "healer_support",
+  "mathilda": "healer_support",
+  "minotaur": "healer_support",
+  "kalea": "healer_support",
+  "gloo": "tank_magic_regen",
+  "gatotkaca": "tank_magic_regen",
+  "johnson": "tank_magic_regen",
+  "carmilla": "tank_magic_regen",
+  "baxia": "tank_magic_regen",
+  "hylos": "tank_hp_wall",
+  "belerick": "tank_hp_wall",
+  "fredrinn": "tank_hp_wall",
+  "barats": "tank_hp_wall",
+  "tigreal": "tank_cc_engage",
+  "atlas": "tank_cc_engage",
+  "khufra": "tank_cc_engage",
+  "franco": "tank_cc_engage",
+  "akai": "tank_cc_engage",
+  "lolita": "tank_cc_engage",
+  "grock": "tank_cc_engage",
+  "chip": "tank_cc_engage",
+  "kaja": "tank_cc_engage",
+  "diggie": "tank_cc_engage",
+  "marcel": "tank_cc_engage"
+};
+
+function resolveHeroCounterRecipeKey(hero: TacticalHeroInput): CounterRecipeKey {
+  const mapped = HERO_COUNTER_RECIPE_MAP[normName(hero.name)];
+  if (mapped) return mapped;
+
+  const specs = heroSpecs(hero);
+  const role = (hero.rolePrimary || "").toLowerCase();
+  const isMagic = specs.includes("Magic Damage") || role === "mage";
+  if (specs.includes("Regen")) return isMagic ? "magic_sustain" : "fighter_sustain";
+  if (role === "marksman") return isMagic ? "magic_mm_dps" : specs.includes("Burst") ? "phys_mm_skill" : "mm_crit_basic";
+  if (role === "mage") return specs.includes("Control") || specs.includes("Crowd Control") ? "mage_cc_burst" : "mage_dps_burn";
+  if (role === "assassin") return isMagic ? "magic_assassin_burst" : "phys_assassin_skill";
+  if (role === "support") return specs.includes("Crowd Control") ? "tank_cc_engage" : "healer_support";
+  if (role === "tank") return specs.includes("Crowd Control") ? "tank_cc_engage" : "tank_hp_wall";
+  return specs.includes("Burst") ? "fighter_combo" : "fighter_sustain";
+}
+
+export function getHeroSpecificItemCounters(hero: TacticalHeroInput): HeroItemCounter[] {
+  const key = resolveHeroCounterRecipeKey(hero);
+  const recipe = COUNTER_RECIPES[key];
+  return recipe.map((slot) => {
+    const meta = ITEM_CATALOG[slot.item];
+    return {
+      ...meta,
+      tag: slot.tag,
+      roleLabel: slot.roleLabel,
+      reason: slot.reason
+    };
+  });
+}
 
 function clamp(v: number, min: number, max: number): number {
   if (!Number.isFinite(v)) return min;
@@ -805,11 +1596,13 @@ export function analyzeMatchupItemCounters(enemyHeroes: TacticalHeroInput[]): Ma
 
   for (const h of enemyHeroes) {
     const n = normName(h.name);
-    const dmg: DamageType = classifyHeroDamageType({
-      rolePrimary: h.rolePrimary,
-      roleSecondary: h.roleSecondary,
-      specialities: h.specialities ?? []
-    });
+    const dmg: DamageType = MAGIC_ONLY_HEROES.has(n)
+      ? "magic"
+      : classifyHeroDamageType({
+          rolePrimary: h.rolePrimary,
+          roleSecondary: h.roleSecondary,
+          specialities: h.specialities ?? []
+        });
     const roles = heroRoles(h);
     const specs = heroSpecs(h);
 
@@ -826,7 +1619,6 @@ export function analyzeMatchupItemCounters(enemyHeroes: TacticalHeroInput[]): Ma
       } else if (isDps && !MAGIC_BURST_HEROES.has(n)) {
         magicDps.push(h.name);
       } else {
-        // Dual profile (e.g., Lunox, Vexana, Harley): count toward primary threat
         if (MAGIC_BURST_HEROES.has(n)) magicBurst.push(h.name);
         if (MAGIC_DPS_HEROES.has(n)) magicDps.push(h.name);
         if (!MAGIC_BURST_HEROES.has(n) && !MAGIC_DPS_HEROES.has(n)) magicBurst.push(h.name);
@@ -834,11 +1626,11 @@ export function analyzeMatchupItemCounters(enemyHeroes: TacticalHeroInput[]): Ma
     }
 
     if (dmg === "physical" || dmg === "mixed") {
-      if (PHYS_BASIC_DPS_HEROES.has(n) || roles.includes("marksman")) {
-        physBasicDps.push(h.name);
-      } else if (PHYS_SKILL_BURST_HEROES.has(n) || roles.includes("assassin") || specs.includes("Burst")) {
+      if (PHYS_SKILL_BURST_HEROES.has(n)) {
         physSkillBurst.push(h.name);
-      } else if (roles.includes("fighter")) {
+      } else if (PHYS_BASIC_DPS_HEROES.has(n) || (roles.includes("marksman") && !MAGIC_ONLY_HEROES.has(n))) {
+        physBasicDps.push(h.name);
+      } else if (roles.includes("assassin") || roles.includes("fighter") || specs.includes("Burst")) {
         physSkillBurst.push(h.name);
       }
     }
@@ -1197,16 +1989,38 @@ export function analyzeMatchupItemCounters(enemyHeroes: TacticalHeroInput[]): Ma
     });
   }
 
-  // Deduplicate by item id, sort by weight, pick top 4 diverse items
-  const uniqueById = new Map<string, ScoredItem>();
-  for (const it of scored) {
-    const prev = uniqueById.get(it.id);
-    if (!prev || it.weight > prev.weight) uniqueById.set(it.id, it);
+  // When exactly 1 enemy hero is selected, match HeroIntelSheet 100% using the hero-specific recipe.
+  const singleEnemy = enemyHeroes.length === 1 ? enemyHeroes[0] : undefined;
+  let priorityItems: CounterItemRecommendation[];
+  if (singleEnemy) {
+    const heroItems = getHeroSpecificItemCounters(singleEnemy);
+    priorityItems = heroItems.map((it, idx) => ({
+      id: it.id,
+      name: it.name,
+      price: it.price,
+      imageUrl: it.imageUrl,
+      roleTarget: "all",
+      roleLabel: it.roleLabel,
+      timingLabel: idx === 0
+        ? { id: "Wajib Item ke-2/3", en: "Priority · 2nd/3rd" }
+        : { id: "Item ke-3", en: "3rd Item" },
+      priority: idx === 0 ? "must" : "high",
+      targetHeroes: [singleEnemy.name],
+      tag: it.tag,
+      reason: it.reason
+    }));
+  } else {
+    // Deduplicate by item id, sort by weight, pick top 4 diverse items
+    const uniqueById = new Map<string, ScoredItem>();
+    for (const it of scored) {
+      const prev = uniqueById.get(it.id);
+      if (!prev || it.weight > prev.weight) uniqueById.set(it.id, it);
+    }
+    priorityItems = Array.from(uniqueById.values())
+      .sort((a, b) => b.weight - a.weight)
+      .slice(0, 4)
+      .map(({ weight: _w, ...rest }) => rest);
   }
-  const priorityItems: CounterItemRecommendation[] = Array.from(uniqueById.values())
-    .sort((a, b) => b.weight - a.weight)
-    .slice(0, 4)
-    .map(({ weight: _w, ...rest }) => rest);
 
   // Build plain-language 1-sentence summary
   const topThreatsId = threats.slice(0, 2).map((t) => t.label.id).join(" & ");

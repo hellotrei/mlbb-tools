@@ -4,6 +4,7 @@ import {
   analyzeMatchupItemCounters,
   analyzeTeamDraftIntelligence,
   buildFullDraftTacticalBrief,
+  getHeroSpecificItemCounters,
   type TacticalHeroInput
 } from "./tactical-intelligence.js";
 
@@ -119,5 +120,98 @@ describe("tactical-intelligence", () => {
     assert.equal(brief.team.enemyCount, 5);
     assert.ok(brief.team.gamePlan.id.length > 10);
     assert.ok(brief.itemPlan.priorityItems.length >= 3);
+  });
+
+  it("returns distinct hero-specific item counters within Marksmen", () => {
+    const natan: TacticalHeroInput = {
+      mlid: 107,
+      name: "Natan",
+      rolePrimary: "marksman",
+      lanes: ["gold"],
+      specialities: ["Burst", "Magic Damage"]
+    };
+    const karrie: TacticalHeroInput = {
+      mlid: 40,
+      name: "Karrie",
+      rolePrimary: "marksman",
+      lanes: ["gold"],
+      specialities: ["Finisher", "Damage"]
+    };
+    const brody: TacticalHeroInput = {
+      mlid: 100,
+      name: "Brody",
+      rolePrimary: "marksman",
+      lanes: ["gold"],
+      specialities: ["Burst", "Finisher"]
+    };
+    const miya: TacticalHeroInput = {
+      mlid: 1,
+      name: "Miya",
+      rolePrimary: "marksman",
+      lanes: ["gold"],
+      specialities: ["Finisher", "Damage"]
+    };
+
+    const natanIds = getHeroSpecificItemCounters(natan).map((i) => i.id);
+    assert.deepEqual(natanIds, ["radiant_armor", "athena_shield", "rose_gold_meteor"]);
+    assert.ok(!natanIds.includes("wind_of_nature"));
+    assert.ok(!natanIds.includes("blade_armor"));
+
+    assert.deepEqual(
+      getHeroSpecificItemCounters(karrie).map((i) => i.id),
+      ["dominance_ice", "guardian_helmet", "wind_of_nature"]
+    );
+    assert.deepEqual(
+      getHeroSpecificItemCounters(brody).map((i) => i.id),
+      ["antique_cuirass", "wind_of_nature", "queens_wings"]
+    );
+    assert.deepEqual(
+      getHeroSpecificItemCounters(miya).map((i) => i.id),
+      ["blade_armor", "dominance_ice", "wind_of_nature"]
+    );
+
+    // Single-enemy Counter Lab plan must match HeroIntelSheet 100%
+    assert.deepEqual(
+      analyzeMatchupItemCounters([natan]).priorityItems.map((i) => i.id),
+      natanIds
+    );
+  });
+
+  it("returns distinct hero-specific item counters within Mages and Assassins", () => {
+    const change: TacticalHeroInput = {
+      mlid: 61,
+      name: "Chang'e",
+      rolePrimary: "mage",
+      lanes: ["mid"],
+      specialities: ["Poke", "Burst"]
+    };
+    const karina: TacticalHeroInput = {
+      mlid: 8,
+      name: "Karina",
+      rolePrimary: "assassin",
+      lanes: ["jungle"],
+      specialities: ["Finisher", "Magic Damage"]
+    };
+
+    assert.deepEqual(
+      getHeroSpecificItemCounters(EUDORA).map((i) => i.id),
+      ["athena_shield", "tough_boots", "rose_gold_meteor"]
+    );
+    assert.deepEqual(
+      getHeroSpecificItemCounters(change).map((i) => i.id),
+      ["radiant_armor", "athena_shield", "winter_crown"]
+    );
+    assert.deepEqual(
+      getHeroSpecificItemCounters(ALICE).map((i) => i.id),
+      ["dominance_ice", "radiant_armor", "glowing_wand"]
+    );
+    assert.deepEqual(
+      getHeroSpecificItemCounters(karina).map((i) => i.id),
+      ["athena_shield", "winter_crown", "rose_gold_meteor"]
+    );
+    assert.deepEqual(
+      getHeroSpecificItemCounters(FANNY).map((i) => i.id),
+      ["antique_cuirass", "wind_of_nature", "immortality"]
+    );
   });
 });

@@ -1,11 +1,10 @@
 <script lang="ts">
   import { BadgeTier, HeroAvatar, Skeleton } from "@mlbb/ui";
-  import { analyzeMatchupItemCounters } from "@mlbb/shared";
+  import { getHeroSpecificItemCounters } from "@mlbb/shared";
   import { apiUrl } from "$lib/api";
   import { locale, t } from "$lib/i18n";
   import {
     buildShortCounterTips,
-    fallbackCounterItems,
     localizedPriority,
     localizedRisk,
     localizedSpike,
@@ -73,9 +72,7 @@
 
   $: heroByMlid = new Map(heroes.map((h) => [h.mlid, h]));
   $: activeHero = $heroSheet.mlid ? heroByMlid.get($heroSheet.mlid) ?? null : null;
-  $: smartCounterItems = activeHero
-    ? analyzeMatchupItemCounters([activeHero]).priorityItems.slice(0, 3)
-    : [];
+  $: smartCounterItems = activeHero ? getHeroSpecificItemCounters(activeHero) : [];
   $: trend = $heroSheet.mlid ? $moverByMlid.get($heroSheet.mlid) ?? null : null;
   $: insight = currentStats
     ? getHeroInsight({
@@ -501,8 +498,8 @@
             <div class="item-strip">
               <div class="pane-label">{$t.sheet.keyItems}</div>
               <div class="item-counter-grid">
-                {#each (smartCounterItems.length > 0 ? smartCounterItems : fallbackCounterItems(activeHero.rolePrimary)) as item (item.id)}
-                  <div class="item-counter-card">
+                {#each smartCounterItems as item (item.id)}
+                  <div class="item-counter-card" title={item.reason[$locale]}>
                     <div class="item-icon-frame">
                       {#if item.imageUrl && !failedItemIcons[item.id]}
                         <img
