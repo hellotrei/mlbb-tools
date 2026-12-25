@@ -346,7 +346,7 @@ export const en: Dictionary = {
     radarTitle: "Meta Radar",
     radarSub: "Compare hero priority across pro leagues and Ranked.",
     tabSleepers: "Pro Meta",
-    tabTraps: "Ranked Picks",
+    tabTraps: "Ranked Meta",
     tabClash: "PH vs ID",
     sleepersHint: "Frequently picked or banned in pro play, but still rare in Ranked.",
     trapsHint: "Popular in Ranked, but rarely prioritized in pro tournaments.",

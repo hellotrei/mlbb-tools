@@ -346,7 +346,7 @@ export const id: Dictionary = {
     radarTitle: "Radar Meta",
     radarSub: "Perbandingan prioritas hero di turnamen pro dan Ranked.",
     tabSleepers: "Meta Pro",
-    tabTraps: "Ramai Ranked",
+    tabTraps: "Meta Ranked",
     tabClash: "PH vs ID",
     sleepersHint: "Sering dipakai di turnamen pro, tapi masih jarang muncul di Ranked.",
     trapsHint: "Ramai dipakai atau di-ban di Ranked, tapi jarang dipilih di turnamen pro.",
