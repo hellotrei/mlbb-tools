@@ -61,6 +61,11 @@
   let feedbackVotes: Record<string, "up" | "down"> = {};
   let failedItemIcons: Record<string, boolean> = {};
   let touchStartX = 0;
+  let touchStartY = 0;
+  let touchStartScrollTop = 0;
+  let touchStartTime = 0;
+  let touchVerticalLocked = false;
+  let sheetBodyEl: HTMLDivElement | null = null;
   let counterReqSeq = 0;
   let lastCounterKey = "";
 
@@ -185,6 +190,7 @@
 
   function switchTab(tab: HeroSheetTab) {
     setHeroSheetTab(tab);
+    if (sheetBodyEl) sheetBodyEl.scrollTop = 0;
     if (tab === "counter" && $heroSheet.mlid) {
       void loadHeroCounters($engine, $heroSheet.mlid, $locale);
     }
@@ -213,16 +219,40 @@
   const TABS: HeroSheetTab[] = ["stats", "counter", "build"];
 
   function onTouchStart(e: TouchEvent) {
-    touchStartX = e.touches[0]?.clientX ?? 0;
+    const touch = e.touches[0];
+    if (!touch) return;
+    touchStartX = touch.clientX;
+    touchStartY = touch.clientY;
+    touchStartScrollTop = (e.currentTarget as HTMLElement)?.scrollTop ?? 0;
+    touchStartTime = Date.now();
+    touchVerticalLocked = false;
+  }
+
+  function onTouchMove(e: TouchEvent) {
+    if (touchVerticalLocked) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    const absX = Math.abs(touch.clientX - touchStartX);
+    const absY = Math.abs(touch.clientY - touchStartY);
+    if (absY > 12 || (absY > 6 && absY >= absX)) {
+      touchVerticalLocked = true;
+    }
   }
 
   function onTouchEnd(e: TouchEvent) {
-    const endX = e.changedTouches[0]?.clientX ?? touchStartX;
-    const diff = endX - touchStartX;
-    if (Math.abs(diff) < 55) return;
+    if (touchVerticalLocked) return;
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+    const diffX = touch.clientX - touchStartX;
+    const diffY = touch.clientY - touchStartY;
+    const absX = Math.abs(diffX);
+    const absY = Math.abs(diffY);
+    const scrollDelta = Math.abs(((e.currentTarget as HTMLElement)?.scrollTop ?? 0) - touchStartScrollTop);
+    const elapsed = Date.now() - touchStartTime;
+    if (absX < 72 || absY > 36 || absX < absY * 2.2 || scrollDelta > 4 || elapsed > 450) return;
     const idx = TABS.indexOf($heroSheet.tab);
-    if (diff < 0 && idx < TABS.length - 1) switchTab(TABS[idx + 1]);
-    if (diff > 0 && idx > 0) switchTab(TABS[idx - 1]);
+    if (diffX < 0 && idx < TABS.length - 1) switchTab(TABS[idx + 1]);
+    if (diffX > 0 && idx > 0) switchTab(TABS[idx - 1]);
   }
 </script>
 
@@ -313,7 +343,13 @@
         </button>
       </div>
 
-      <div class="sheet-body" on:touchstart={onTouchStart} on:touchend={onTouchEnd}>
+      <div
+        class="sheet-body"
+        bind:this={sheetBodyEl}
+        on:touchstart|passive={onTouchStart}
+        on:touchmove|passive={onTouchMove}
+        on:touchend={onTouchEnd}
+      >
         {#if $heroSheet.tab === "stats"}
           {#if statsLoading && !currentStats}
             <Skeleton height="140px" />
@@ -652,6 +688,7 @@
   .sheet-body {
     overflow-y: auto;
     overscroll-behavior: contain;
+    touch-action: pan-y;
     -webkit-overflow-scrolling: touch;
     display: grid;
     gap: 12px;

@@ -29,22 +29,18 @@
 </script>
 
 <button type="button" class="tile" class:compact on:click={onClick} aria-label={name}>
-  <div class="portrait-wrap">
-    {#if imageKey && !imgFailed}
-      <img src={imageKey} alt={name} loading="lazy" decoding="async" on:error={() => (imgFailed = true)} />
-    {:else}
-      <span class="fallback">{name.slice(0, 1)}</span>
-    {/if}
-
+  <div class="tile-top">
     {#if tier}
-      <span class="tier-corner">
+      <span class="tier-slot">
         <BadgeTier {tier} size="xs" />
       </span>
+    {:else}
+      <span class="tier-slot"></span>
     {/if}
 
     {#if trend}
       <span
-        class="trend-corner"
+        class="trend-pill"
         class:up={trend.direction === "up"}
         class:down={trend.direction === "down"}
         class:ban={trend.direction === "ban"}
@@ -58,25 +54,37 @@
         {/if}
       </span>
     {/if}
+  </div>
 
-    {#if laneIcon}
-      <span class="lane-corner" aria-hidden="true">
-        <img src={laneIcon} alt="" width="13" height="13" loading="lazy" />
-      </span>
+  <div class="portrait-wrap">
+    {#if imageKey && !imgFailed}
+      <img src={imageKey} alt={name} loading="lazy" decoding="async" on:error={() => (imgFailed = true)} />
+    {:else}
+      <span class="fallback">{name.slice(0, 1)}</span>
     {/if}
   </div>
 
   <div class="meta">
     <strong class="name">{name}</strong>
-    {#if winRate !== null && Number.isFinite(winRate)}
-      <span
-        class="wr"
-        class:wr-high={winRate >= 52}
-        class:wr-low={winRate > 0 && winRate < 48}
-      >
-        {winRate.toFixed(1)}%
-      </span>
-    {/if}
+    <div class="meta-foot">
+      {#if winRate !== null && Number.isFinite(winRate)}
+        <span
+          class="wr"
+          class:wr-high={winRate >= 52}
+          class:wr-low={winRate > 0 && winRate < 48}
+        >
+          {winRate.toFixed(1)}%
+        </span>
+      {:else}
+        <span class="wr">—</span>
+      {/if}
+
+      {#if laneIcon}
+        <span class="lane-chip" aria-hidden="true">
+          <img src={laneIcon} alt="" width="12" height="12" loading="lazy" />
+        </span>
+      {/if}
+    </div>
   </div>
 </button>
 
@@ -84,8 +92,8 @@
   .tile {
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    padding: 6px;
+    gap: 6px;
+    padding: 7px 7px 8px;
     border-radius: 12px;
     border: 1px solid var(--border-subtle);
     background: var(--bg-surface);
@@ -94,6 +102,11 @@
     min-width: 0;
     width: 100%;
     transition: border-color 140ms ease, transform 120ms ease, background-color 140ms ease;
+  }
+
+  .tile.compact {
+    gap: 5px;
+    padding: 6px 6px 7px;
   }
 
   .tile:hover {
@@ -105,15 +118,60 @@
     transform: scale(0.97);
   }
 
+  .tile-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    min-height: 18px;
+  }
+
+  .tier-slot {
+    line-height: 0;
+    flex-shrink: 0;
+  }
+
+  .trend-pill {
+    font-family: var(--font-display);
+    font-size: 0.62rem;
+    font-weight: 800;
+    line-height: 1;
+    padding: 2px 4px;
+    border-radius: 5px;
+    background: rgba(11, 13, 18, 0.78);
+    border: 1px solid rgba(235, 240, 255, 0.08);
+    color: var(--text-secondary);
+    flex-shrink: 0;
+  }
+
+  .trend-pill.up {
+    color: var(--accent-emerald);
+  }
+
+  .trend-pill.down {
+    color: var(--accent-crimson);
+  }
+
+  .trend-pill.ban {
+    color: var(--accent-gold);
+  }
+
   .portrait-wrap {
-    position: relative;
-    width: 100%;
-    aspect-ratio: 1 / 1;
-    border-radius: 9px;
+    width: 52px;
+    height: 52px;
+    margin: 1px auto;
+    border-radius: 999px;
     overflow: hidden;
     background: var(--bg-elevated);
+    border: 1.5px solid rgba(235, 240, 255, 0.14);
     display: grid;
     place-items: center;
+    flex-shrink: 0;
+  }
+
+  .tile.compact .portrait-wrap {
+    width: 46px;
+    height: 46px;
   }
 
   .portrait-wrap > img {
@@ -125,70 +183,15 @@
 
   .fallback {
     font-family: var(--font-display);
-    font-size: 1.4rem;
+    font-size: 1.25rem;
     font-weight: 800;
     color: var(--text-secondary);
-  }
-
-  .tier-corner {
-    position: absolute;
-    top: 4px;
-    left: 4px;
-    line-height: 0;
-    filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.7));
-  }
-
-  .trend-corner {
-    position: absolute;
-    top: 4px;
-    right: 4px;
-    font-family: var(--font-display);
-    font-size: 0.65rem;
-    font-weight: 800;
-    line-height: 1;
-    padding: 2px 4px;
-    border-radius: 5px;
-    background: rgba(11, 13, 18, 0.85);
-    color: var(--text-secondary);
-  }
-
-  .trend-corner.up {
-    color: var(--accent-emerald);
-  }
-
-  .trend-corner.down {
-    color: var(--accent-crimson);
-  }
-
-  .trend-corner.ban {
-    color: var(--accent-gold);
-  }
-
-  .lane-corner {
-    position: absolute;
-    bottom: 4px;
-    right: 4px;
-    width: 19px;
-    height: 19px;
-    border-radius: 999px;
-    background: rgba(11, 13, 18, 0.88);
-    border: 1px solid rgba(235, 240, 255, 0.14);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .lane-corner img {
-    width: 12px;
-    height: 12px;
-    object-fit: contain;
   }
 
   .meta {
     display: grid;
-    gap: 1px;
+    gap: 2px;
     min-width: 0;
-    padding: 0 1px;
   }
 
   .name {
@@ -202,12 +205,20 @@
   }
 
   .tile.compact .name {
-    font-size: 0.69rem;
+    font-size: 0.68rem;
+  }
+
+  .meta-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    min-width: 0;
   }
 
   .wr {
     font-family: var(--font-display);
-    font-size: 0.88rem;
+    font-size: 0.84rem;
     font-weight: 700;
     line-height: 1.05;
     font-variant-numeric: tabular-nums;
@@ -220,5 +231,23 @@
 
   .wr.wr-low {
     color: var(--accent-crimson);
+  }
+
+  .lane-chip {
+    width: 17px;
+    height: 17px;
+    border-radius: 999px;
+    background: var(--bg-elevated);
+    border: 1px solid rgba(235, 240, 255, 0.1);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .lane-chip img {
+    width: 11px;
+    height: 11px;
+    object-fit: contain;
   }
 </style>

@@ -548,7 +548,7 @@
   }
 
   .op-slide {
-    flex: 0 0 92px;
+    flex: 0 0 100px;
     scroll-snap-align: start;
   }
 

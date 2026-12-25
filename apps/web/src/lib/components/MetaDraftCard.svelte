@@ -81,16 +81,16 @@
         aria-label={`${hero.name} (${lane.short})`}
       >
         <span class="slot-lane">
-          <img src={lane.icon} alt="" width="12" height="12" loading="lazy" />
+          <img src={lane.icon} alt="" width="11" height="11" loading="lazy" />
           <span>{lane.short}</span>
         </span>
         <div class="slot-avatar">
-          <HeroAvatar name={hero.name} imageKey={hero.imageKey} size={46} />
-          {#if hero.tier}
-            <span class="slot-tier"><BadgeTier tier={hero.tier} size="xs" /></span>
-          {/if}
+          <HeroAvatar name={hero.name} imageKey={hero.imageKey} size={36} />
         </div>
         <span class="slot-name">{hero.name}</span>
+        {#if hero.tier}
+          <span class="slot-tier-row"><BadgeTier tier={hero.tier} size="xs" /></span>
+        {/if}
       </button>
     {/each}
   </div>
@@ -289,8 +289,8 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 4px;
-    padding: 6px 2px 5px;
+    gap: 5px;
+    padding: 7px 3px 6px;
     border-radius: 10px;
     border: 1px solid var(--border-subtle);
     background: var(--bg-elevated);
@@ -306,7 +306,7 @@
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    font-size: 0.58rem;
+    font-size: 0.56rem;
     font-weight: 800;
     color: var(--text-secondary);
     letter-spacing: 0.04em;
@@ -319,19 +319,16 @@
   }
 
   .slot-avatar {
-    position: relative;
+    line-height: 0;
+    margin: 1px 0;
+  }
+
+  .slot-tier-row {
     line-height: 0;
   }
 
-  .slot-tier {
-    position: absolute;
-    top: -4px;
-    right: -4px;
-    filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.7));
-  }
-
   .slot-name {
-    font-size: 0.63rem;
+    font-size: 0.62rem;
     font-weight: 700;
     line-height: 1.1;
     max-width: 100%;
