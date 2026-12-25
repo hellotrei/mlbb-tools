@@ -243,7 +243,7 @@ export function getSquadBadgeForHero(
     }
   }
   if (state.generalIds.includes(mlid)) {
-    return { lane: null, label: "★" };
+    return { lane: null, label: "Squad" };
   }
   return null;
 }

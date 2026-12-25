@@ -1,7 +1,6 @@
 <script lang="ts">
   import { BadgeTier, HeroAvatar, Skeleton } from "@mlbb/ui";
   import { getHeroSpecificItemCounters } from "@mlbb/shared";
-  import { apiUrl } from "$lib/api";
   import { locale, t } from "$lib/i18n";
   import {
     buildShortCounterTips,
@@ -10,7 +9,6 @@
     localizedSpike,
     normalizeRateToPercent
   } from "$lib/i18n/matchup-tips";
-  import { comfortPool, toggleComfortHero } from "$lib/comfort-pool";
   import { engine } from "$lib/stores/engine";
   import { closeHeroSheet, heroSheet, setHeroSheetTab, type HeroSheetTab } from "$lib/stores/hero-sheet";
   import { moverByMlid } from "$lib/stores/movers";
@@ -82,7 +80,6 @@
   let synergyFallback = false;
   let synergyReqSeq = 0;
   let lastSynergyKey = "";
-  let feedbackVotes: Record<string, "up" | "down"> = {};
   let failedItemIcons: Record<string, boolean> = {};
   let selectedItemId: string | null = null;
   let lastSheetMlid: number | null = null;
@@ -321,22 +318,6 @@
     }
   }
 
-  async function vote(counterMlid: number, v: "up" | "down") {
-    const enemyMlid = $heroSheet.mlid;
-    if (!enemyMlid || enemyMlid === counterMlid) return;
-    const key = `${enemyMlid}:${counterMlid}`;
-    feedbackVotes = { ...feedbackVotes, [key]: v };
-    try {
-      await fetch(apiUrl("/draft/feedback"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enemyMlid, counterMlid, vote: v })
-      });
-    } catch {
-      // ignore non-critical telemetry
-    }
-  }
-
   function handleKeydown(e: KeyboardEvent) {
     if (e.key === "Escape" && $heroSheet.open) closeHeroSheet();
   }
@@ -417,15 +398,6 @@
         </div>
 
         <div class="head-actions">
-          <button
-            type="button"
-            class="pool-btn"
-            class:active={$comfortPool.has(activeHero.mlid)}
-            aria-label={$t.common.comfortPool}
-            on:click={() => toggleComfortHero(activeHero.mlid)}
-          >
-            {$comfortPool.has(activeHero.mlid) ? "★" : "☆"}
-          </button>
           <button type="button" class="close-btn" on:click={closeHeroSheet} aria-label={$t.common.close}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
               <line x1="18" y1="6" x2="6" y2="18" />
@@ -597,7 +569,6 @@
             {:else}
               <div class="counter-list">
                 {#each counters as c, i (c.mlid)}
-                  {@const voteKey = `${activeHero.mlid}:${c.mlid}`}
                   <article class="counter-card" class:top={i === 0}>
                     <div class="counter-top">
                       <button
@@ -622,22 +593,6 @@
 
                       <div class="c-score">
                         <span>{c.scorePct}%</span>
-                        <div class="vote-row">
-                          <button
-                            type="button"
-                            class="vote-btn"
-                            class:picked={feedbackVotes[voteKey] === "up"}
-                            on:click={() => vote(c.mlid, "up")}
-                            aria-label={$t.common.helpful}
-                          >👍</button>
-                          <button
-                            type="button"
-                            class="vote-btn"
-                            class:picked={feedbackVotes[voteKey] === "down"}
-                            on:click={() => vote(c.mlid, "down")}
-                            aria-label={$t.common.notHelpful}
-                          >👎</button>
-                        </div>
                       </div>
                     </div>
                     <div class="c-bar-track" aria-hidden="true">
@@ -814,7 +769,6 @@
     flex-shrink: 0;
   }
 
-  .pool-btn,
   .close-btn {
     width: 36px;
     height: 36px;
@@ -827,12 +781,6 @@
     justify-content: center;
     padding: 0;
     font-size: 1.05rem;
-  }
-
-  .pool-btn.active {
-    color: var(--accent-gold);
-    border-color: var(--border-active);
-    background: var(--accent-gold-bg);
   }
 
   .tab-bar {
@@ -1176,26 +1124,6 @@
     font-weight: 800;
     color: var(--accent-emerald);
     line-height: 1;
-  }
-
-  .vote-row {
-    display: flex;
-    gap: 4px;
-  }
-
-  .vote-btn {
-    min-width: 26px;
-    height: 24px;
-    padding: 0;
-    border-radius: 6px;
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-interactive);
-    font-size: 0.7rem;
-  }
-
-  .vote-btn.picked {
-    border-color: var(--border-active);
-    background: var(--accent-gold-bg);
   }
 
   .c-tip {

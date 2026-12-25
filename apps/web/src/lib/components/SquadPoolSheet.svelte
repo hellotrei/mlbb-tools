@@ -165,7 +165,7 @@
             <HeroAvatar name={h.name} imageKey={h.imageKey} size={40} />
             <span>{h.name}</span>
             {#if isPicked}
-              <i class="star-mark">★</i>
+              <i class="star-mark">✓</i>
             {/if}
           </button>
         {/each}

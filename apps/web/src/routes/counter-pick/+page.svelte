@@ -7,7 +7,7 @@
   import { apiUrl } from "$lib/api";
   import { locale, t } from "$lib/i18n";
   import { buildShortCounterTips, fallbackCounterItems, normalizeRateToPercent } from "$lib/i18n/matchup-tips";
-  import { comfortPool, getLanePoolSet, getSquadBadgeForHero, squadPool, toggleComfortHero } from "$lib/comfort-pool";
+  import { comfortPool, getLanePoolSet, getSquadBadgeForHero, squadPool } from "$lib/comfort-pool";
   import { engine, type RecommendationEngine } from "$lib/stores/engine";
   import { openHeroSheet } from "$lib/stores/hero-sheet";
   import { fetchStatsData, fetchTierData, tournamentEngineConfig } from "$lib/tournament-engines";
@@ -67,7 +67,6 @@
   let recommendations: Recommendation[] = [];
   let popularHeroes: Hero[] = [];
   let buildItemsByMlid: Record<number, Array<{ name: string; imageUrl: string }>> = {};
-  let feedbackVotes: Record<string, "up" | "down"> = {};
 
   let appliedHeroParam = "";
   let lastEngine: RecommendationEngine = $engine;
@@ -348,20 +347,6 @@
     if (browser) window.history.replaceState(null, "", "/counter-pick");
   }
 
-  async function sendVote(enemyMlid: number, counterMlid: number, vote: "up" | "down") {
-    if (!enemyMlid || enemyMlid === counterMlid) return;
-    feedbackVotes = { ...feedbackVotes, [`${enemyMlid}:${counterMlid}`]: vote };
-    try {
-      await fetch(apiUrl("/draft/feedback"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enemyMlid, counterMlid, vote })
-      });
-    } catch {
-      // ignore
-    }
-  }
-
   function shortItemName(name: string): string {
     const words = name.replace(/\bof the\b/gi, "of").trim().split(/\s+/);
     if (words.length <= 2) return name;
@@ -436,7 +421,7 @@
             class="pill-toggle"
             class:active={comfortOnly}
             on:click={() => (comfortOnly = !comfortOnly)}
-          >★ {$t.phase2.squadFilter}</button>
+          >{$t.phase2.squadFilter}</button>
           <button
             type="button"
             class="pill-toggle"
@@ -497,7 +482,6 @@
       <div class="top-cards">
         {#each top3 as rec, idx (rec.mlid)}
           {@const primaryEnemy = rec.matchups[0]?.enemy ?? selectedEnemies[0]}
-          {@const voteKey = `${primaryEnemy?.mlid ?? 0}:${rec.mlid}`}
           {@const fetchedItems = buildItemsByMlid[rec.mlid] ?? []}
           {@const heroCounterItems = primaryEnemy ? getHeroSpecificItemCounters(primaryEnemy) : fallbackCounterItems(primaryEnemy?.rolePrimary ?? "")}
           {@const sqBadge = getSquadBadgeForHero(rec.mlid, $squadPool)}
@@ -515,7 +499,7 @@
                   <div class="name-line">
                     <strong>{rec.hero.name}</strong>
                     {#if rec.tier}<BadgeTier tier={rec.tier} size="xs" />{/if}
-                    {#if sqBadge}<span class="sq-chip">★ {sqBadge.label}</span>{/if}
+                    {#if sqBadge}<span class="sq-chip">{sqBadge.label}</span>{/if}
                   </div>
                   <span class="lane-line">
                     {rec.hero.lanes.map((l) => l.toUpperCase()).join(" / ")}
@@ -569,28 +553,6 @@
             </ul>
 
             <div class="card-foot">
-              <div class="vote-pair">
-                <button
-                  type="button"
-                  class="foot-pill"
-                  class:picked={feedbackVotes[voteKey] === "up"}
-                  on:click={() => sendVote(primaryEnemy?.mlid ?? 0, rec.mlid, "up")}
-                >👍</button>
-                <button
-                  type="button"
-                  class="foot-pill"
-                  class:picked={feedbackVotes[voteKey] === "down"}
-                  on:click={() => sendVote(primaryEnemy?.mlid ?? 0, rec.mlid, "down")}
-                >👎</button>
-              </div>
-              <button
-                type="button"
-                class="foot-pill"
-                class:gold={$comfortPool.has(rec.mlid)}
-                on:click={() => toggleComfortHero(rec.mlid)}
-              >
-                {$comfortPool.has(rec.mlid) ? "★" : "☆"} {$t.common.comfortPool}
-              </button>
               <button
                 type="button"
                 class="foot-pill primary"
@@ -1121,11 +1083,6 @@
     border-top: 1px solid var(--border-subtle);
   }
 
-  .vote-pair {
-    display: flex;
-    gap: 4px;
-  }
-
   .foot-pill {
     min-height: 32px;
     padding: 0 9px;
@@ -1135,13 +1092,6 @@
     color: var(--text-secondary);
     font-size: 0.7rem;
     font-weight: 700;
-  }
-
-  .foot-pill.picked,
-  .foot-pill.gold {
-    border-color: var(--border-active);
-    background: var(--accent-gold-bg);
-    color: var(--accent-gold);
   }
 
   .foot-pill.primary {

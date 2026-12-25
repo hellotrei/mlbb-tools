@@ -811,7 +811,7 @@
       </div>
 
       <button type="button" class="squad-setup-btn" on:click={() => (squadSheetOpen = true)}>
-        <span>★ {$t.phase2.squadTitle}</span>
+        <span>{$t.phase2.squadTitle}</span>
         <em>{$comfortPool.size}</em>
       </button>
     </div>
@@ -1038,7 +1038,7 @@
 
         <div class="hud-btns">
           <button type="button" class="hud-btn" on:click={() => (squadSheetOpen = true)}>
-            ★ {$t.phase2.manageSquad}
+            {$t.phase2.manageSquad}
           </button>
           <button type="button" class="hud-btn" on:click={shareDraft}>
             {shareCopied ? "✓" : $t.common.share}
@@ -1175,7 +1175,7 @@
                 {$t.draft.filterCounter}
               </button>
               <button type="button" class:active={recFilter === "squad"} on:click={() => (recFilter = "squad")}>
-                ★ {$t.phase2.squadFilter}
+                {$t.phase2.squadFilter}
               </button>
             </div>
           {/if}
@@ -1195,7 +1195,7 @@
           <div class="squad-empty">
             <p>{$t.phase2.emptySquadHint}</p>
             <button type="button" class="hud-btn" on:click={() => (squadSheetOpen = true)}>
-              ★ {$t.phase2.squadPoolBtn}
+              {$t.phase2.squadPoolBtn}
             </button>
           </div>
         {:else}
@@ -1211,7 +1211,7 @@
                       <div class="rec-name">
                         <strong>{h.name}</strong>
                         {#if rec.tier}<BadgeTier tier={rec.tier} size="xs" />{/if}
-                        {#if sqBadge}<span class="sq-tag">★ {sqBadge.label}</span>{/if}
+                        {#if sqBadge}<span class="sq-tag">{sqBadge.label}</span>{/if}
                       </div>
                       <span class="rec-reason">
                         {rec.reasons?.[0] ?? h.lanes.map((l) => l.toUpperCase()).join(" / ")}

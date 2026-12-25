@@ -44,7 +44,7 @@
     { href: "/", label: $t.nav.home, iconKey: "home" as const },
     { href: "/hero-tier", label: $t.nav.tier, iconKey: "hero-tier" as const },
     { href: "/hero-statistics", label: $t.nav.stats, iconKey: "hero-statistics" as const },
-    { href: "/meta-radar", label: $t.nav.radar, iconKey: "meta" as const },
+    { href: "/meta-radar", label: $t.nav.radar, iconKey: "radar" as const },
     { href: "/counter-pick", label: $t.nav.counter, iconKey: "hero-counter" as const },
     { href: "/draft-master", label: $t.nav.draft, iconKey: "draft-master" as const, featured: true },
     {

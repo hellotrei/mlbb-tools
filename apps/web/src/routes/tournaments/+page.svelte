@@ -382,7 +382,7 @@
 
                 {#if g1?.mvp}
                   <div class="mvp-row">
-                    <span class="mvp-badge">★ {$t.tournaments.mvpLabel}</span>
+                    <span class="mvp-badge">{$t.tournaments.mvpLabel}</span>
                     <span>{g1.mvp}</span>
                   </div>
                 {/if}
