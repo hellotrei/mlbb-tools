@@ -1,11 +1,27 @@
 <script lang="ts">
-  import type { MatchupItemCounterPlan } from "@mlbb/shared";
+  import type { BattleSpellId, MatchupItemCounterPlan } from "@mlbb/shared";
   import { locale, t } from "$lib/i18n";
 
   export let plan: MatchupItemCounterPlan;
 
   let failedIcons: Record<string, boolean> = {};
   $: lang = $locale;
+
+  function spellPriorityLabel(p: "must" | "high" | "situational"): string {
+    if (p === "must") return $t.tactical.spellMust;
+    if (p === "high") return $t.tactical.spellHigh;
+    return $t.tactical.spellSit;
+  }
+
+  function spellToneClass(id: BattleSpellId): string {
+    if (id === "purify") return "tone-purify";
+    if (id === "vengeance") return "tone-vengeance";
+    if (id === "flicker") return "tone-flicker";
+    if (id === "sprint") return "tone-sprint";
+    if (id === "aegis") return "tone-aegis";
+    if (id === "petrify") return "tone-petrify";
+    return "tone-flameshot";
+  }
 </script>
 
 {#if plan.enemyCount > 0}
@@ -116,6 +132,83 @@
         {/each}
       </div>
     </div>
+    <!-- Battle Spell Counter Recommendations -->
+    {#if (plan.spellRecommendations?.length ?? 0) > 0}
+      <div class="spell-box">
+        <span class="sub-lbl">{$t.tactical.spellTitle}</span>
+        <div class="spell-grid">
+          {#each plan.spellRecommendations as sp (sp.id)}
+            <article class="spell-card" class:must={sp.priority === "must"}>
+              <div class="spell-top">
+                <div class="spell-ic {spellToneClass(sp.id)}" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    {#if sp.id === "purify"}
+                      <path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z" />
+                      <path d="M9 12l2 2 4-4" />
+                    {:else if sp.id === "vengeance"}
+                      <polygon points="12 2 15 9 22 9 16.5 13.5 18.5 21 12 16.8 5.5 21 7.5 13.5 2 9 9 9 12 2" />
+                    {:else if sp.id === "flicker"}
+                      <path d="M13 2L4 14h6l-1 8 9-12h-6l1-8z" />
+                    {:else if sp.id === "sprint"}
+                      <path d="M4 17h10l4-6-4-4H9" />
+                      <path d="M2 12h7" />
+                      <path d="M17 7l3 4-3 4" />
+                    {:else if sp.id === "aegis"}
+                      <path d="M12 3l8 3.5v5.5c0 4.5-3.2 7.8-8 9-4.8-1.2-8-4.5-8-9V6.5L12 3z" />
+                    {:else if sp.id === "petrify"}
+                      <path d="M12 2l8 5v10l-8 5-8-5V7l8-5z" />
+                      <circle cx="12" cy="12" r="2.5" />
+                    {:else}
+                      <path d="M12 3c2 3 6 5.5 6 10a6 6 0 1 1-12 0c0-2.5 1.5-5 3-6.5.5 2 1.8 3 3 3.5 0-2.5-.5-5 0-7z" />
+                    {/if}
+                  </svg>
+                </div>
+
+                <div class="prio-id">
+                  <div class="prio-name-row">
+                    <strong>{sp.name}</strong>
+                    <span class="timing-pill" class:must={sp.priority === "must"}>
+                      {spellPriorityLabel(sp.priority)}
+                    </span>
+                  </div>
+                  <div class="prio-meta-row">
+                    <span class="role-pill">{sp.roleLabel[lang]}</span>
+                  </div>
+                </div>
+              </div>
+
+              <p class="prio-reason">{sp.reason[lang]}</p>
+
+              {#if sp.targetHeroes.length > 0}
+                <div class="target-line">
+                  <span>{$t.tactical.counterFor}:</span>
+                  <strong>{sp.targetHeroes.join(", ")}</strong>
+                </div>
+              {/if}
+            </article>
+          {/each}
+        </div>
+      </div>
+    {/if}
+
+    <!-- Emblem Talent Recommendations -->
+    {#if (plan.talentRecommendations?.length ?? 0) > 0}
+      <div class="talent-box">
+        <span class="sub-lbl">{$t.tactical.talentTitle}</span>
+        <div class="talent-list">
+          {#each plan.talentRecommendations as tl (tl.id)}
+            <div class="talent-row">
+              <div class="talent-head">
+                <strong>{tl.name}</strong>
+                <span class="role-pill">{tl.tierLabel[lang]}</span>
+                <span class="talent-role">{tl.roleLabel[lang]}</span>
+              </div>
+              <p class="prio-reason">{tl.reason[lang]}</p>
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/if}
   </section>
 {/if}
 
@@ -426,5 +519,129 @@
   .target-line strong {
     color: var(--text-primary);
     font-weight: 700;
+  }
+
+  .spell-box,
+  .talent-box {
+    display: grid;
+    gap: 7px;
+  }
+
+  .spell-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  @media (min-width: 640px) {
+    .spell-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .spell-card {
+    display: grid;
+    gap: 6px;
+    padding: 10px;
+    border-radius: var(--radius-md);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .spell-card.must {
+    border-color: rgba(56, 189, 248, 0.35);
+  }
+
+  .spell-top {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+
+  .spell-ic {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    border: 1px solid transparent;
+  }
+
+  .tone-purify {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.32);
+    color: var(--accent-emerald);
+  }
+
+  .tone-vengeance {
+    background: rgba(244, 63, 94, 0.14);
+    border-color: rgba(244, 63, 94, 0.32);
+    color: var(--accent-crimson);
+  }
+
+  .tone-flicker {
+    background: rgba(245, 184, 65, 0.14);
+    border-color: rgba(245, 184, 65, 0.32);
+    color: var(--accent-gold);
+  }
+
+  .tone-sprint {
+    background: rgba(59, 130, 246, 0.14);
+    border-color: rgba(59, 130, 246, 0.32);
+    color: #60a5fa;
+  }
+
+  .tone-aegis {
+    background: rgba(56, 189, 248, 0.14);
+    border-color: rgba(56, 189, 248, 0.32);
+    color: #38bdf8;
+  }
+
+  .tone-petrify {
+    background: rgba(168, 85, 247, 0.14);
+    border-color: rgba(168, 85, 247, 0.32);
+    color: #c084fc;
+  }
+
+  .tone-flameshot {
+    background: rgba(249, 115, 22, 0.14);
+    border-color: rgba(249, 115, 22, 0.32);
+    color: #fb923c;
+  }
+
+  .talent-list {
+    display: grid;
+    gap: 6px;
+  }
+
+  .talent-row {
+    display: grid;
+    gap: 4px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .talent-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .talent-head strong {
+    font-size: 0.78rem;
+    font-weight: 800;
+    color: var(--text-primary);
+  }
+
+  .talent-role {
+    font-size: 0.62rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    margin-left: auto;
   }
 </style>

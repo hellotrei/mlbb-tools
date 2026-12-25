@@ -114,11 +114,39 @@ export interface CounterItemRecommendation {
   reason: LocalizedText;
 }
 
+export type BattleSpellId =
+  | "purify"
+  | "vengeance"
+  | "flicker"
+  | "sprint"
+  | "aegis"
+  | "petrify"
+  | "flameshot";
+
+export interface BattleSpellRecommendation {
+  id: BattleSpellId;
+  name: string;
+  priority: "must" | "high" | "situational";
+  roleLabel: LocalizedText;
+  targetHeroes: string[];
+  reason: LocalizedText;
+}
+
+export interface EmblemTalentRecommendation {
+  id: string;
+  name: string;
+  tierLabel: LocalizedText;
+  roleLabel: LocalizedText;
+  reason: LocalizedText;
+}
+
 export interface MatchupItemCounterPlan {
   enemyCount: number;
   threats: EnemyThreatBadge[];
   earlyComponents: EarlyComponentRecommendation[];
   priorityItems: CounterItemRecommendation[];
+  spellRecommendations: BattleSpellRecommendation[];
+  talentRecommendations: EmblemTalentRecommendation[];
   summary: LocalizedText;
 }
 
@@ -187,6 +215,20 @@ const HEAVY_CC_HEROES = new Set([
   "gloo", "kalea", "chip", "ruby", "terizla", "chou", "badang", "guinevere",
   "minsitthar", "arlott", "vexana", "aurora", "vale", "eudora", "selena",
   "luo yi", "zhuxin", "nana", "valir", "saber", "jawhead", "silvanna", "marcel"
+]);
+
+// Suppression cannot be cleansed by Purify — always counter with positioning / Flicker.
+const SUPPRESSION_HEROES = new Set(["franco", "kaja", "barats"]);
+
+const ZONE_SLOW_HEROES = new Set([
+  "yve", "valir", "lylia", "gloo", "hylos", "pharsa", "gord", "chang'e",
+  "novaria", "zhuxin", "ixia", "odette", "x.borg", "belerick", "mathilda", "cici"
+]);
+
+const ASSASSIN_DIVER_HEROES = new Set([
+  "fanny", "ling", "lancelot", "hayabusa", "joy", "nolan", "hirara",
+  "saber", "helcurt", "natalia", "gusion", "aamon", "harley", "karina",
+  "benedetta", "arlott", "paquito", "chou", "suyou", "yin"
 ]);
 
 const HIGH_MOBILITY_HEROES = new Set([
@@ -1844,6 +1886,8 @@ export function analyzeMatchupItemCounters(enemyHeroes: TacticalHeroInput[]): Ma
       threats: [],
       earlyComponents: [],
       priorityItems: [],
+      spellRecommendations: [],
+      talentRecommendations: [],
       summary: {
         id: "Pilih minimal 1 hero musuh untuk melihat rekomendasi item counter spesifik.",
         en: "Select at least 1 enemy hero to generate matchup-specific item counters."
@@ -1858,6 +1902,10 @@ export function analyzeMatchupItemCounters(enemyHeroes: TacticalHeroInput[]): Ma
   const magicDps: string[] = [];
   const highHpFrontline: string[] = [];
   const heavyCc: string[] = [];
+  const suppression: string[] = [];
+  const purifiableCc: string[] = [];
+  const zoneSlow: string[] = [];
+  const assassinDivers: string[] = [];
   const highMobility: string[] = [];
 
   for (const h of enemyHeroes) {
@@ -1873,7 +1921,15 @@ export function analyzeMatchupItemCounters(enemyHeroes: TacticalHeroInput[]): Ma
     const specs = heroSpecs(h);
 
     if (hasTraitHealShield(h)) healShield.push(h.name);
-    if (hasTraitCC(h)) heavyCc.push(h.name);
+    if (SUPPRESSION_HEROES.has(n)) {
+      suppression.push(h.name);
+      heavyCc.push(h.name);
+    } else if (hasTraitCC(h)) {
+      heavyCc.push(h.name);
+      purifiableCc.push(h.name);
+    }
+    if (ZONE_SLOW_HEROES.has(n)) zoneSlow.push(h.name);
+    if (ASSASSIN_DIVER_HEROES.has(n)) assassinDivers.push(h.name);
     if (hasTraitFrontline(h)) highHpFrontline.push(h.name);
     if (hasTraitMobility(h)) highMobility.push(h.name);
 
@@ -2304,11 +2360,219 @@ export function analyzeMatchupItemCounters(enemyHeroes: TacticalHeroInput[]): Ma
           en: `Prioritize ${topItem} to blunt the enemy's main threat.`
         };
 
+  // 4. Battle Spell Counter Recommendations (top 3, respecting Suppression vs Purify rule)
+  type ScoredSpell = BattleSpellRecommendation & { weight: number };
+  const scoredSpells: ScoredSpell[] = [];
+
+  if (purifiableCc.length > 0) {
+    const isMust = purifiableCc.length >= 2 || enemyHeroes.length === 1;
+    scoredSpells.push({
+      id: "purify",
+      name: "Purify",
+      priority: isMust ? "must" : "high",
+      weight: purifiableCc.length * 36 + (isMust ? 20 : 0),
+      roleLabel: { id: "Gold / Mid", en: "Gold / Mid" },
+      targetHeroes: purifiableCc.slice(0, 3),
+      reason: {
+        id: `Lepaskan stun & lock instan dari ${listTopNames(purifiableCc)} saat teamfight.`,
+        en: `Cleanse instant stun & lock chains from ${listTopNames(purifiableCc)} in fights.`
+      }
+    });
+  }
+
+  if (suppression.length > 0) {
+    scoredSpells.push({
+      id: "flicker",
+      name: "Flicker",
+      priority: "must",
+      weight: 88 + suppression.length * 10,
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      targetHeroes: suppression.slice(0, 3),
+      reason: {
+        id: `Suppression dari ${listTopNames(suppression)} tidak bisa di-Purify — pakai Flicker untuk hindari jarak lock.`,
+        en: `Suppression from ${listTopNames(suppression)} cannot be Purified — use Flicker to stay out of range.`
+      }
+    });
+  } else if (assassinDivers.length > 0 || magicBurst.length > 0 || enemyHeroes.length >= 1) {
+    const escapeTargets = [...assassinDivers, ...magicBurst];
+    const isMust = assassinDivers.length >= 2;
+    scoredSpells.push({
+      id: "flicker",
+      name: "Flicker",
+      priority: isMust ? "must" : "high",
+      weight: 28 + assassinDivers.length * 16 + magicBurst.length * 10,
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      targetHeroes: escapeTargets.slice(0, 3),
+      reason: escapeTargets.length > 0
+        ? {
+            id: `Reposisi cepat saat di-dive atau di-burst oleh ${listTopNames(escapeTargets)}.`,
+            en: `Reposition quickly to dodge dives or burst from ${listTopNames(escapeTargets)}.`
+          }
+        : {
+            id: "Spell paling fleksibel untuk reposition aman dan follow-up teamfight.",
+            en: "Most versatile spell for safe repositioning and teamfight follow-ups."
+          }
+    });
+  }
+
+  if (physBasicDps.length > 0 || magicDps.length > 0 || physSkillBurst.length >= 2) {
+    const dpsTargets = [...physBasicDps, ...magicDps, ...physSkillBurst];
+    const isMust = physBasicDps.length + magicDps.length >= 2;
+    scoredSpells.push({
+      id: "vengeance",
+      name: "Vengeance",
+      priority: isMust ? "must" : "high",
+      weight: (physBasicDps.length + magicDps.length) * 30 + physSkillBurst.length * 14,
+      roleLabel: { id: "EXP / Tank", en: "EXP / Tank" },
+      targetHeroes: dpsTargets.slice(0, 3),
+      reason: {
+        id: `Kurangi damage 35% & pantulkan balik saat menahan DPS dari ${listTopNames(dpsTargets)}.`,
+        en: `Cut damage by 35% and reflect hits back while absorbing DPS from ${listTopNames(dpsTargets)}.`
+      }
+    });
+  }
+
+  if (zoneSlow.length >= 2 || (enemyHeroes.length === 1 && zoneSlow.length === 1)) {
+    const isMust = zoneSlow.length >= 2;
+    scoredSpells.push({
+      id: "sprint",
+      name: "Sprint",
+      priority: isMust ? "must" : "high",
+      weight: zoneSlow.length * 30 + 12,
+      roleLabel: { id: "Gold / Mid / EXP", en: "Gold / Mid / EXP" },
+      targetHeroes: zoneSlow.slice(0, 3),
+      reason: {
+        id: `Kebal slow & keluar cepat dari area skill ${listTopNames(zoneSlow)}.`,
+        en: `Ignore slows and run out of zone control from ${listTopNames(zoneSlow)}.`
+      }
+    });
+  }
+
+  if (highMobility.length >= 2 || (enemyHeroes.length === 1 && highMobility.length === 1)) {
+    scoredSpells.push({
+      id: "petrify",
+      name: "Petrify",
+      priority: "high",
+      weight: highMobility.length * 26 + 10,
+      roleLabel: { id: "EXP / Roam", en: "EXP / Roam" },
+      targetHeroes: highMobility.slice(0, 3),
+      reason: {
+        id: `Hentikan dash/combo cepat dari ${listTopNames(highMobility)} selama 0,8 detik di tengah war.`,
+        en: `Stop rapid dashes/combos from ${listTopNames(highMobility)} for 0.8s mid-fight.`
+      }
+    });
+  }
+
+  if (magicBurst.length + physSkillBurst.length >= 2) {
+    const burstTargets = [...magicBurst, ...physSkillBurst];
+    scoredSpells.push({
+      id: "aegis",
+      name: "Aegis",
+      priority: "situational",
+      weight: 22 + burstTargets.length * 6,
+      roleLabel: { id: "Marksman / Support", en: "Marksman / Support" },
+      targetHeroes: burstTargets.slice(0, 3),
+      reason: {
+        id: `Shield instan saat fight untuk menahan burst awal ${listTopNames(burstTargets)}.`,
+        en: `Instant shield to survive upfront burst from ${listTopNames(burstTargets)}.`
+      }
+    });
+  }
+
+  const spellById = new Map<BattleSpellId, ScoredSpell>();
+  for (const sp of scoredSpells) {
+    const prev = spellById.get(sp.id);
+    if (!prev || sp.weight > prev.weight) spellById.set(sp.id, sp);
+  }
+  const spellRecommendations: BattleSpellRecommendation[] = Array.from(spellById.values())
+    .sort((a, b) => b.weight - a.weight)
+    .slice(0, 3)
+    .map(({ weight: _w, ...rest }) => rest);
+
+  // 5. Emblem Talent Recommendations (top 2)
+  type ScoredTalent = EmblemTalentRecommendation & { weight: number };
+  const scoredTalents: ScoredTalent[] = [];
+
+  if (magicBurst.length + physSkillBurst.length >= 1) {
+    scoredTalents.push({
+      id: "tenacity",
+      name: "Tenacity",
+      weight: 30 + (magicBurst.length + physSkillBurst.length) * 12,
+      tierLabel: { id: "Tier 2 · Defensif", en: "Tier 2 · Defense" },
+      roleLabel: { id: "Semua Role", en: "Any Role" },
+      reason: {
+        id: "+15 Physical & Magic Defense saat HP < 50% untuk menahan 1-combo burst.",
+        en: "+15 Physical & Magic Defense below 50% HP to survive 1-combo burst."
+      }
+    });
+  }
+
+  if (purifiableCc.length >= 1 || assassinDivers.length >= 1 || suppression.length >= 1) {
+    scoredTalents.push({
+      id: "pull_yourself_together",
+      name: "Pull Yourself Together",
+      weight: 28 + (purifiableCc.length + assassinDivers.length + suppression.length) * 11,
+      tierLabel: { id: "Tier 2 · Utilitas", en: "Tier 2 · Utility" },
+      roleLabel: { id: "Gold / Mid / Roam", en: "Gold / Mid / Roam" },
+      reason: {
+        id: "Kurangi cooldown Battle Spell & item aktif 15% agar Purify/Flicker/WoN lebih sering siap.",
+        en: "Cuts Battle Spell & active item cooldown by 15% for faster Purify/Flicker/WoN uptime."
+      }
+    });
+  }
+
+  if (highHpFrontline.length >= 2 || healShield.length >= 2) {
+    scoredTalents.push({
+      id: "brave_smite",
+      name: "Brave Smite",
+      weight: 26 + highHpFrontline.length * 10 + healShield.length * 8,
+      tierLabel: { id: "Tier 3 · Sustain", en: "Tier 3 · Sustain" },
+      roleLabel: { id: "EXP / Tank", en: "EXP / Tank" },
+      reason: {
+        id: "Regen 5% HP tiap skill mengenai musuh — efektif untuk war panjang lawan frontline tebal.",
+        en: "Restores 5% Max HP on skill hits — great in extended fights vs tanky frontlines."
+      }
+    });
+  }
+
+  if (highHpFrontline.length >= 2) {
+    scoredTalents.push({
+      id: "impure_rage",
+      name: "Impure Rage",
+      weight: 24 + highHpFrontline.length * 10,
+      tierLabel: { id: "Tier 3 · Damage", en: "Tier 3 · Damage" },
+      roleLabel: { id: "Mage / Fighter", en: "Mage / Fighter" },
+      reason: {
+        id: "Bonus damage berbasis %HP musuh untuk mempercepat rontoknya tank tebal.",
+        en: "Deals bonus %Max-HP damage to shred durable enemy frontliners faster."
+      }
+    });
+  }
+
+  scoredTalents.push({
+    id: "firmness",
+    name: "Firmness",
+    weight: 18,
+    tierLabel: { id: "Tier 1 · Laning", en: "Tier 1 · Laning" },
+    roleLabel: { id: "Semua Role", en: "Any Role" },
+    reason: {
+      id: "+6 Physical & Magic Defense sejak menit awal untuk menjaga laning lebih aman.",
+      en: "+6 Physical & Magic Defense from minute 1 for safer early laning."
+    }
+  });
+
+  const talentRecommendations: EmblemTalentRecommendation[] = scoredTalents
+    .sort((a, b) => b.weight - a.weight)
+    .slice(0, 2)
+    .map(({ weight: _w, ...rest }) => rest);
+
   return {
     enemyCount: enemyHeroes.length,
     threats: threats.slice(0, 4),
     earlyComponents: earlyComponents.slice(0, 2),
     priorityItems,
+    spellRecommendations,
+    talentRecommendations,
     summary
   };
 }

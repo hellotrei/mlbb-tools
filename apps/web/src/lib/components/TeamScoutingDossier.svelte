@@ -63,7 +63,7 @@
             <span>{activeTeam.mapsPlayed} {$t.phase3.mapsUnit} · {activeTeam.wins}W-{activeTeam.losses}L ({activeTeam.winRate.toFixed(1)}%)</span>
           </div>
         </div>
-        <span class="tempo-pill">{activeTeam.tempoStyle}</span>
+        <span class="tempo-pill">{($t.phase3.tempo as Record<string, string>)[activeTeam.tempoStyle] ?? activeTeam.tempoStyle}</span>
       </div>
 
       <div class="side-split">
@@ -130,7 +130,7 @@
                   <strong>{d.heroNameA} + {d.heroNameB}</strong>
                 </div>
                 <span class="duo-stat">
-                  {d.games}× · <b class:high={d.winRate >= 55}>{d.winRate.toFixed(0)}%</b>
+                  {d.games} {$t.phase3.gameUnit} · <b class:high={d.winRate >= 55}>{d.winRate.toFixed(0)}% WR</b>
                 </span>
               </div>
             {/each}

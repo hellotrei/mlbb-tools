@@ -143,6 +143,34 @@ export async function fetchCounterData(engine: string, mlid: number, signal?: Ab
 }
 
 /**
+ * Fetch hero profile including synergySignals for any engine.
+ */
+export async function fetchHeroProfile(
+  engine: string,
+  mlid: number,
+  signal?: AbortSignal
+): Promise<{
+  synergySignals?: Array<{
+    heroMlid: number;
+    heroName: string;
+    score: number;
+    matches: number;
+    winRate?: number;
+    source?: string;
+  }>;
+} | null> {
+  const config = tournamentEngineConfig(engine);
+  if (!config) return null;
+  try {
+    const res = await fetch(apiUrl(`/draft/${config.pathSlug}/hero/${mlid}`), { signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Post draft analyze for any engine.
  */
 export async function fetchDraftAnalyze(engine: string, body: unknown, signal?: AbortSignal): Promise<Record<string, unknown> | null> {

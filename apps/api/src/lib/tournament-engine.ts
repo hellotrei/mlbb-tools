@@ -2103,9 +2103,23 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
       });
 
     const synergies = Array.from(dataset.synergyPairs.values())
-      .filter((entry) => entry.heroA === mlid || entry.heroB === mlid)
+      .filter((entry) => {
+        if (entry.heroA !== mlid && entry.heroB !== mlid) return false;
+        if (entry.score < 0.50) return false;
+        const teammateMlid = entry.heroA === mlid ? entry.heroB : entry.heroA;
+        const teammate = getHeroAggregate(dataset, teammateMlid);
+        if (
+          teammate &&
+          aggregate.hero.lanes.length === 1 &&
+          teammate.hero.lanes.length === 1 &&
+          aggregate.hero.lanes[0] === teammate.hero.lanes[0]
+        ) {
+          return false;
+        }
+        return true;
+      })
       .sort((left, right) => right.score - left.score)
-      .slice(0, 8)
+      .slice(0, 12)
       .map((entry) => {
         const teammateMlid = entry.heroA === mlid ? entry.heroB : entry.heroA;
         const teammate = getHeroAggregate(dataset, teammateMlid);

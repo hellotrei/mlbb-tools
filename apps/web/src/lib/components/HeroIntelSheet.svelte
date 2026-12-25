@@ -14,7 +14,7 @@
   import { engine } from "$lib/stores/engine";
   import { closeHeroSheet, heroSheet, setHeroSheetTab, type HeroSheetTab } from "$lib/stores/hero-sheet";
   import { moverByMlid } from "$lib/stores/movers";
-  import { fetchCounterData, fetchStatsData, fetchTierData } from "$lib/tournament-engines";
+  import { fetchCounterData, fetchHeroProfile, fetchStatsData, fetchTierData } from "$lib/tournament-engines";
   import { scrollLock } from "$lib/scroll-lock";
   import { getHeroInsight } from "$lib/hero-stats-insight";
   import HeroBuildPanel from "./HeroBuildPanel.svelte";
@@ -52,13 +52,36 @@
     tips: string[];
   };
 
+  type SynergyItem = {
+    mlid: number;
+    name: string;
+    imageKey: string;
+    laneLabel: string;
+    scorePct: number;
+    tier: string | null;
+  };
+
+  const SHORT_LANE: Record<string, string> = {
+    exp: "EXP",
+    jungle: "JGL",
+    mid: "MID",
+    gold: "GLD",
+    roam: "ROM"
+  };
+
   let statsCache = new Map<string, Map<number, LoadedStats>>();
   let counterCache = new Map<string, CounterItem[]>();
+  let synergyCache = new Map<string, { items: SynergyItem[]; fallback: boolean }>();
 
   let currentStats: LoadedStats | null = null;
   let statsLoading = false;
   let counters: CounterItem[] = [];
   let countersLoading = false;
+  let synergies: SynergyItem[] = [];
+  let synergiesLoading = false;
+  let synergyFallback = false;
+  let synergyReqSeq = 0;
+  let lastSynergyKey = "";
   let feedbackVotes: Record<string, "up" | "down"> = {};
   let failedItemIcons: Record<string, boolean> = {};
   let selectedItemId: string | null = null;
@@ -91,6 +114,9 @@
 
   $: if ($heroSheet.open && $heroSheet.mlid) {
     void loadHeroStats($engine, $heroSheet.mlid);
+    if ($heroSheet.tab === "stats") {
+      void loadHeroSynergies($engine, $heroSheet.mlid);
+    }
     if ($heroSheet.tab === "counter") {
       void loadHeroCounters($engine, $heroSheet.mlid, $locale);
     }
@@ -127,6 +153,92 @@
       currentStats = engMap.get(mlid) ?? null;
     } finally {
       statsLoading = false;
+    }
+  }
+
+  function mapSynergySignals(
+    rawSignals: Array<{ heroMlid: number; score: number }> | undefined,
+    mlid: number,
+    eng: string
+  ): SynergyItem[] {
+    const baseHero = heroByMlid.get(mlid);
+    const engStats = statsCache.get(eng);
+    const out: SynergyItem[] = [];
+    const seen = new Set<number>();
+
+    for (const row of rawSignals ?? []) {
+      if (out.length >= 3) break;
+      const dMlid = Number(row.heroMlid);
+      if (!Number.isInteger(dMlid) || dMlid === mlid || seen.has(dMlid)) continue;
+      const score = Number(row.score ?? 0);
+      if (score < 0.50) continue;
+      const h = heroByMlid.get(dMlid);
+      if (!h) continue;
+      if (
+        baseHero &&
+        baseHero.lanes.length === 1 &&
+        h.lanes.length === 1 &&
+        baseHero.lanes[0] === h.lanes[0]
+      ) {
+        continue;
+      }
+      seen.add(dMlid);
+      const firstLane = h.lanes[0] ?? "";
+      out.push({
+        mlid: dMlid,
+        name: h.name,
+        imageKey: h.imageKey,
+        laneLabel: SHORT_LANE[firstLane] ?? (firstLane.toUpperCase() || "FLEX"),
+        scorePct: Math.max(50, Math.min(99, Math.round(score * 100))),
+        tier: engStats?.get(dMlid)?.tier ?? null
+      });
+    }
+    return out;
+  }
+
+  async function loadHeroSynergies(eng: string, mlid: number) {
+    const key = `${eng}:${mlid}`;
+    const cached = synergyCache.get(key);
+    if (cached) {
+      lastSynergyKey = key;
+      synergies = cached.items;
+      synergyFallback = cached.fallback;
+      synergiesLoading = false;
+      return;
+    }
+
+    if (key !== lastSynergyKey) {
+      lastSynergyKey = key;
+      synergies = [];
+      synergyFallback = false;
+    }
+
+    const reqId = ++synergyReqSeq;
+    synergiesLoading = true;
+    try {
+      const profile = await fetchHeroProfile(eng, mlid);
+      if (reqId !== synergyReqSeq) return;
+
+      let mapped = mapSynergySignals(profile?.synergySignals, mlid, eng);
+      let fallback = false;
+
+      if (eng !== "community" && mapped.length < 2) {
+        const commProfile = await fetchHeroProfile("community", mlid);
+        if (reqId !== synergyReqSeq) return;
+        const commMapped = mapSynergySignals(commProfile?.synergySignals, mlid, "community");
+        if (commMapped.length > mapped.length) {
+          mapped = commMapped;
+          fallback = true;
+        }
+      }
+
+      synergyCache.set(key, { items: mapped, fallback });
+      synergies = mapped;
+      synergyFallback = fallback;
+    } finally {
+      if (reqId === synergyReqSeq) {
+        synergiesLoading = false;
+      }
     }
   }
 
@@ -201,6 +313,9 @@
   function switchTab(tab: HeroSheetTab) {
     setHeroSheetTab(tab);
     if (sheetBodyEl) sheetBodyEl.scrollTop = 0;
+    if (tab === "stats" && $heroSheet.mlid) {
+      void loadHeroSynergies($engine, $heroSheet.mlid);
+    }
     if (tab === "counter" && $heroSheet.mlid) {
       void loadHeroCounters($engine, $heroSheet.mlid, $locale);
     }
@@ -422,6 +537,37 @@
                     </span>
                   </div>
                 {/if}
+              </div>
+            {/if}
+
+            {#if synergiesLoading && synergies.length === 0}
+              <Skeleton height="92px" />
+            {:else if synergies.length > 0}
+              <div class="duet-strip">
+                <div class="duet-head">
+                  <span class="pane-label">{$t.sheet.topSynergies}</span>
+                  <span class="duet-sub">
+                    {synergyFallback ? $t.sheet.synergyFallbackTag : $t.sheet.synergySub}
+                  </span>
+                </div>
+                <div class="duet-grid">
+                  {#each synergies as d (d.mlid)}
+                    <button
+                      type="button"
+                      class="duet-card"
+                      on:click={() => {
+                        heroSheet.set({ open: true, mlid: d.mlid, tab: "stats" });
+                      }}
+                    >
+                      <HeroAvatar name={d.name} imageKey={d.imageKey} size={36} />
+                      <strong class="duet-name">{d.name}</strong>
+                      <div class="duet-meta">
+                        <span class="duet-lane">{d.laneLabel}</span>
+                        <span class="duet-score">{d.scorePct}%</span>
+                      </div>
+                    </button>
+                  {/each}
+                </div>
               </div>
             {/if}
 
@@ -805,6 +951,82 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
+  }
+
+  .duet-strip {
+    display: grid;
+    gap: 8px;
+  }
+
+  .duet-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .duet-sub {
+    font-size: 0.62rem;
+    font-weight: 700;
+    color: var(--text-muted);
+  }
+
+  .duet-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .duet-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    padding: 9px 6px 8px;
+    border-radius: 12px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+    min-width: 0;
+    cursor: pointer;
+    transition: border-color 140ms ease, transform 110ms ease;
+  }
+
+  .duet-card:active {
+    transform: scale(0.97);
+    border-color: rgba(16, 185, 129, 0.45);
+  }
+
+  .duet-name {
+    font-size: 0.72rem;
+    font-weight: 800;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .duet-meta {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .duet-lane {
+    font-size: 0.56rem;
+    font-weight: 800;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--bg-interactive);
+    color: var(--text-secondary);
+  }
+
+  .duet-score {
+    font-family: var(--font-display);
+    font-size: 0.68rem;
+    font-weight: 800;
+    color: var(--accent-emerald);
+    font-variant-numeric: tabular-nums;
   }
 
   .btn-crimson,

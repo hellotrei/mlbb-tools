@@ -149,7 +149,11 @@ export const id: Dictionary = {
     tapItemHint: "Tap item untuk info",
     counterTipLabel: "Tips",
     laneMatchup: "Counter Lane",
-    compMatchup: "Counter Tim"
+    compMatchup: "Counter Tim",
+    topSynergies: "Top 3 Duet Terbaik",
+    synergySub: "Paling cocok setim",
+    synergyFallbackTag: "Data Ranked",
+    noSynergies: "Data duet belum tersedia."
   },
   build: {
     title: "Build Rekomendasi",
@@ -297,7 +301,12 @@ export const id: Dictionary = {
     priorityItemsTitle: "Prioritas Item Counter Tim",
     counterFor: "Efektif lawan",
     presenceShort: "Pick+Ban",
-    flexTag: "Flex"
+    flexTag: "Flex",
+    spellTitle: "Rekomendasi Battle Spell",
+    talentTitle: "Talent Emblem Disarankan",
+    spellMust: "Prioritas",
+    spellHigh: "Disarankan",
+    spellSit: "Situasional"
   },
   phase2: {
     banIntelPhase1: "Prioritas Ban Awal",
@@ -380,6 +389,42 @@ export const id: Dictionary = {
     explainDraftDiff: "Tim pemenang sudah unggul dari komposisi draft.",
     explainOutplay: "Kalah di draft, tapi berhasil menang dari permainan di game.",
     explainExecDiff: "Unggul di draft, tapi kalah eksekusi di dalam game.",
-    explainEven: "Kekuatan draft seimbang, hasil ditentukan dari permainan tim."
+    explainEven: "Kekuatan draft seimbang, hasil ditentukan dari permainan tim.",
+    tempo: {
+      "Early Aggro": "Agresif Early",
+      "Mid Tempo": "Tempo Mid",
+      "Late Scaling": "Late Game",
+      "Balanced": "Seimbang"
+    },
+    gameUnit: "game",
+    winShort: "MENANG",
+    lossShort: "KALAH"
+  },
+  intel: {
+    backToTournaments: "Turnamen",
+    tabResults: "Jadwal & Hasil",
+    tabStandings: "Klasemen",
+    matchesUnit: "match",
+    mapsUnit: "map",
+    allTeams: "Semua Tim",
+    filterTeam: "Filter Tim",
+    h2hTitle: "Rekor Pertemuan",
+    opponent: "Lawan",
+    team: "Tim",
+    week: "Pekan",
+    day: "Hari",
+    show: "Tampilkan",
+    hide: "Sembunyikan",
+    viewDraft: "Lihat Draft",
+    matchDetail: "Detail Match",
+    picks: "Pick",
+    bans: "Ban",
+    winner: "Menang",
+    blueSide: "Sisi Biru",
+    redSide: "Sisi Merah",
+    simulateGame: "Simulasi Draft Game Ini",
+    screenshots: "Cuplikan Match",
+    emptyMatches: "Belum ada match untuk filter ini.",
+    emptyStandings: "Klasemen belum tersedia."
   }
 };

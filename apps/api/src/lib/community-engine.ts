@@ -746,10 +746,17 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
         protectionBans: 0,
       }));
 
-    // Synergy signals (fixed: never returns hero itself!)
+    // Synergy signals (fixed: never returns hero itself or single-lane collisions!)
     const synergyCandidates: Array<{ heroMlid: number; score: number; matches: number; source: string }> = [];
-    for (const [otherMlid] of heroCatalog) {
+    for (const [otherMlid, otherHero] of heroCatalog) {
       if (otherMlid === mlid) continue;
+      if (
+        heroRow.lanes.length === 1 &&
+        otherHero.lanes.length === 1 &&
+        heroRow.lanes[0] === otherHero.lanes[0]
+      ) {
+        continue;
+      }
       const matrixScore = synergyCache.byPair.get(synergyPairKey(mlid, otherMlid));
       const hierarchical = resolveHierarchicalSynergy(prior, null, mlid, otherMlid, false);
       if (matrixScore === undefined && hierarchical.source === "neutral") continue;
@@ -759,6 +766,7 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
           : hierarchical.source !== "neutral"
             ? hierarchical.score
             : clamp01(matrixScore ?? NEUTRAL_SIGNAL);
+      if (score < 0.50) continue;
       synergyCandidates.push({
         heroMlid: otherMlid,
         score: Number(score.toFixed(4)),
@@ -769,7 +777,7 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
 
     const synergySignals = synergyCandidates
       .sort((a, b) => b.score - a.score)
-      .slice(0, 8)
+      .slice(0, 12)
       .map((row) => ({
         heroMlid: row.heroMlid,
         heroName: heroCatalog.get(row.heroMlid)?.name ?? String(row.heroMlid),

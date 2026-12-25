@@ -2,6 +2,51 @@
   import { fade } from "svelte/transition";
   import { HeroAvatar } from "@mlbb/ui";
   import { apiUrl } from "$lib/api";
+  import { t } from "$lib/i18n";
+  import { scrollLock } from "$lib/scroll-lock";
+  import { openHeroSheet } from "$lib/stores/hero-sheet";
+
+  type DraftEval = {
+    winnerDraftProb: number;
+    loserDraftProb: number;
+    verdict: "draft_diff" | "outplay_diff" | "even";
+  };
+
+  type PickEntry = { mlid: number; heroName: string };
+
+  type GameDetail = {
+    gameNumber: number;
+    mapName?: string | null;
+    duration?: string | null;
+    mvp?: string | null;
+    winnerSide: "blue" | "red";
+    winnerTeamName: string;
+    blueTeamName: string;
+    redTeamName: string;
+    bluePicks: PickEntry[];
+    redPicks: PickEntry[];
+    blueBans: PickEntry[];
+    redBans: PickEntry[];
+    draftEval?: DraftEval | null;
+  };
+
+  type ReviewItem = {
+    matchId: number;
+    weekNumber?: number;
+    roundNumber?: number | null;
+    roundLabel?: string | null;
+    scoreline: string;
+    winnerTeam: { name: string } | null;
+    loserTeam: { name: string } | null;
+    winnerAnalysis: string[];
+    loserAnalysis: string[];
+    confidence: string;
+    confidenceReason?: string;
+    matchDate?: string | null;
+    draftEvalSummary?: DraftEval | null;
+    gameDetails?: GameDetail[];
+  };
+
   export let data: {
     engine: "mpl-id-s18" | "mpl-ph-s18" | "mct-2026";
     label: string;
@@ -15,121 +60,44 @@
     review: {
       methodologyNote?: string;
       draftLogCoverage?: number;
-      items?: Array<{
-        matchId: number;
-        weekNumber?: number;
-        roundNumber?: number | null;
-        roundLabel?: string | null;
-        scoreline: string;
-        winnerTeam: { name: string } | null;
-        loserTeam: { name: string } | null;
-        winnerAnalysis: string[];
-        loserAnalysis: string[];
-        loserRecommendations: Array<{
-          lane: string;
-          heroName: string;
-          confidence: string;
-          reason: string;
-          swapOutHeroName?: string | null;
-        }>;
-        confidence: string;
-        confidenceReason?: string;
-        matchDate?: string | null;
-        gameDetails?: Array<{
-          gameNumber: number;
-          mapName?: string | null;
-          duration?: string | null;
-          mvp?: string | null;
-          winnerSide: "blue" | "red";
-          winnerTeamName: string;
-          blueTeamName: string;
-          redTeamName: string;
-          bluePicks: Array<{ mlid: number; heroName: string }>;
-          redPicks: Array<{ mlid: number; heroName: string }>;
-          blueBans: Array<{ mlid: number; heroName: string }>;
-          redBans: Array<{ mlid: number; heroName: string }>;
-        }>;
-      }>;
+      items?: ReviewItem[];
     };
   };
 
-  type MatchStatus = "scheduled" | "live" | "completed";
-  type MatchRow = {
-    id: number;
-    week: number;
-    day: number;
-    dayLabel: string;
-    timeLabel: string;
-    dateLabel: string;
-    status: MatchStatus;
-    format: "Bo1" | "Bo3" | "Bo5" | "Bo7";
-    scoreA: number;
-    scoreB: number;
-    teamA: { name: string; logo: string; isWinner: boolean };
-    teamB: { name: string; logo: string; isWinner: boolean };
-    winnerName: string;
-    mvp: string;
-    duration: string;
-    mapLabel: string;
-    gameByGame: Array<{ label: string; result: string; duration: string; mapName: string }>;
-    pickSummary: Array<{
-      side: string;
-      sideLabel: string;
-      gameNumber: number;
-      picks: Array<{ mlid: number; heroName: string }>;
-      bans: Array<{ mlid: number; heroName: string }>;
-    }>;
-    quickHeroes: Array<{ mlid: number; heroName: string }>;
-    draftSummary: string[];
-    confidenceNote: string;
-    blueRows: Array<{ side: string; sideLabel: string; gameNumber: number; picks: Array<{ mlid: number; heroName: string }>; bans: Array<{ mlid: number; heroName: string }>; winnerSide?: string }>;
-    redRows: Array<{ side: string; sideLabel: string; gameNumber: number; picks: Array<{ mlid: number; heroName: string }>; bans: Array<{ mlid: number; heroName: string }>; winnerSide?: string }>;
-    gameNumbers: number[];
-  };
+  const LEAGUES = [
+    { slug: "mpl-id-s18", engKey: "mpl_id_s18", label: "MPL ID S18" },
+    { slug: "mpl-ph-s18", engKey: "mpl_ph_s18", label: "MPL PH S18" },
+    { slug: "mct-2026", engKey: "mct_2026", label: "MCT SEA 2026" }
+  ] as const;
 
   const FALLBACK_LOGO = "/branding/draft-arena-mark.png";
-
-  const rawItems = data.review?.items ?? [];
-
-  const heroImageMap = new Map(data.heroes.map((h) => [h.name.toLowerCase(), h.imageKey]));
-  function imageKeyOf(heroName: string): string {
-    return heroImageMap.get(heroName.toLowerCase()) ?? "";
-  }
-
-  function norm(value: string) {
-    return value.trim().toLowerCase();
-  }
-
-  // Maps normalized team name → local filename key (static/teams/<key>.png)
   const TEAM_LOCAL_KEY: Record<string, string> = {
-    // MPL Indonesia S17
-    "onic": "onic_esports",
+    onic: "onic_esports",
     "onic esports": "onic_esports",
     "team liquid id": "team_liquid_id",
     "team liquid indonesia": "team_liquid_id",
     "dewa united": "dewa_united",
     "dewa united esports": "dewa_united",
-    "bigetron": "bigetron",
+    bigetron: "bigetron",
     "bigetron esports": "bigetron",
     "bigetron by vitality": "bigetron",
     "alter ego": "alter_ego",
-    "evos": "evos",
+    evos: "evos",
     "evos legends": "evos",
     "geek fam id": "geek_fam",
     "geek fam": "geek_fam",
     "natus vincere": "natus_vincere",
-    "navi": "natus_vincere",
-    "rrq": "rex_regum_qeon",
+    navi: "natus_vincere",
+    rrq: "rex_regum_qeon",
     "rrq hoshi": "rex_regum_qeon",
     "rex regum qeon": "rex_regum_qeon",
-    // MPL Philippines S17
     "onic ph": "onic_esports",
     "onic philippines": "onic_esports",
     "team liquid ph": "team_liquid_ph",
     "team liquid philippines": "team_liquid_ph",
     "team falcons ph": "team_falcons_ph",
     "team falcons": "team_falcons_ph",
-    "falcons": "team_falcons_ph",
+    falcons: "team_falcons_ph",
     "twisted minds ph": "twisted_minds",
     "twisted minds": "twisted_minds",
     "aurora gaming ph": "aurora_gaming",
@@ -138,15 +106,14 @@
     "ap.bren": "ap_bren",
     "omega esports": "omega_esports_ph",
     "tnc pro team": "tnc_pro_team",
-    "tnc": "tnc_pro_team",
-    // MCT SEA 2026
+    tnc: "tnc_pro_team",
     "falcon esports": "falcon_esports",
     "vigor apex": "vigor_apex",
     "team falcons academy": "team_falcons_academy",
     "saigon phantom": "saigon_phantom",
-    "tenacity": "tenacity",
+    tenacity: "tenacity",
     "189 esports": "189_esports",
-    "evil": "evil_sg",
+    evil: "evil_sg",
     "evil sg": "evil_sg",
     "3v esports": "3v_esports",
     "veni vidi vici": "3v_esports",
@@ -154,13 +121,51 @@
     "bacon time": "bacon_time",
     "bigetron academy": "bigetron_academy",
     "srg academy": "srg_academy",
-    "selangor red giants academy": "srg_academy",
+    "selangor red giants academy": "srg_academy"
   };
 
+  type MatchRow = {
+    id: number;
+    week: number;
+    day: number;
+    dayLabel: string;
+    roundLabel: string;
+    scoreA: number;
+    scoreB: number;
+    scoreline: string;
+    teamA: { name: string; logo: string };
+    teamB: { name: string; logo: string };
+    winnerName: string;
+    completed: boolean;
+    draftEvalSummary: DraftEval | null;
+    winDraftPreview: PickEntry[];
+    games: GameDetail[];
+  };
+
+  type StandingRow = {
+    teamName: string;
+    wins: number;
+    losses: number;
+    mapsWon: number;
+    mapsLost: number;
+    logo: string;
+  };
+
+  let activeTab: "results" | "standings" = "results";
+  let selectedTeam = "";
+  let hiddenWeeks: Record<number, boolean> = {};
+  let activeMatch: MatchRow | null = null;
+  let activeGameNumber = 1;
+  let matchScreenshots: Array<{ id: number; url: string; caption: string | null; gameNumber: number }> = [];
+  let screenshotsLoading = false;
+
+  function norm(value: string) {
+    return value.trim().toLowerCase();
+  }
+
   function logoOf(name: string) {
-    const localKey = TEAM_LOCAL_KEY[norm(name)];
-    if (localKey) return `/teams/${localKey}.png`;
-    return FALLBACK_LOGO;
+    const key = TEAM_LOCAL_KEY[norm(name)];
+    return key ? `/teams/${key}.png` : FALLBACK_LOGO;
   }
 
   function onLogoError(e: Event) {
@@ -176,247 +181,103 @@
     };
   }
 
-  type StandingRow = {
-    teamName: string;
-    wins: number;
-    losses: number;
-    mapsWon: number;
-    mapsLost: number;
-    logo: string;
-  };
+  function verdictLabel(verdict: DraftEval["verdict"]): string {
+    if (verdict === "draft_diff") return $t.phase3.verdictDraftDiff;
+    if (verdict === "outplay_diff") return $t.phase3.verdictOutplay;
+    return $t.phase3.verdictEven;
+  }
 
-  const standings: StandingRow[] = (() => {
+  function verdictExplain(verdict: DraftEval["verdict"]): string {
+    if (verdict === "draft_diff") return $t.phase3.explainDraftDiff;
+    if (verdict === "outplay_diff") return $t.phase3.explainOutplay;
+    return $t.phase3.explainEven;
+  }
+
+  $: activeLeagueMeta = LEAGUES.find((l) => l.slug === data.engine) ?? LEAGUES[0];
+  $: heroImageMap = new Map(data.heroes.map((h) => [h.name.toLowerCase(), h.imageKey]));
+  $: heroImageByMlid = new Map(data.heroes.map((h) => [h.mlid, h.imageKey]));
+
+  function imageKeyOf(hero: PickEntry): string {
+    return heroImageByMlid.get(hero.mlid) ?? heroImageMap.get(hero.heroName.toLowerCase()) ?? "";
+  }
+
+  $: rawItems = data.review?.items ?? [];
+
+  $: standings = ((): StandingRow[] => {
     const map = new Map<string, StandingRow>();
-
     for (const item of rawItems) {
       if (!item.winnerTeam || !item.loserTeam) continue;
       const score = parseScoreline(item.scoreline);
-
       const w = item.winnerTeam.name;
       const l = item.loserTeam.name;
-
       if (!map.has(w)) map.set(w, { teamName: w, wins: 0, losses: 0, mapsWon: 0, mapsLost: 0, logo: logoOf(w) });
       if (!map.has(l)) map.set(l, { teamName: l, wins: 0, losses: 0, mapsWon: 0, mapsLost: 0, logo: logoOf(l) });
-
-      map.get(w)!.wins++;
-      map.get(w)!.mapsWon += score.left;
-      map.get(w)!.mapsLost += score.right;
-
-      map.get(l)!.losses++;
-      map.get(l)!.mapsWon += score.right;
-      map.get(l)!.mapsLost += score.left;
+      const wr = map.get(w)!;
+      const lr = map.get(l)!;
+      wr.wins++;
+      wr.mapsWon += score.left;
+      wr.mapsLost += score.right;
+      lr.losses++;
+      lr.mapsWon += score.right;
+      lr.mapsLost += score.left;
     }
-
-    return Array.from(map.values()).sort((a, b) =>
-      b.wins - a.wins || (b.mapsWon - b.mapsLost) - (a.mapsWon - a.mapsLost)
+    return Array.from(map.values()).sort(
+      (a, b) => b.wins - a.wins || (b.mapsWon - b.mapsLost) - (a.mapsWon - a.mapsLost)
     );
   })();
 
-  function deriveStatus(item: { winnerTeam: { name: string } | null; scoreline: string }): MatchStatus {
-    if ((item.winnerTeam?.name ?? "").trim()) return "completed";
-    const score = parseScoreline(item.scoreline);
-    if (score.left > 0 || score.right > 0) return "live";
-    return "scheduled";
-  }
-
-  function deriveFormat(scoreA: number, scoreB: number): "Bo1" | "Bo3" | "Bo5" | "Bo7" {
-    const best = Math.max(scoreA, scoreB);
-    if (best >= 4) return "Bo7";
-    if (best >= 3) return "Bo5";
-    if (best >= 2) return "Bo3";
-    return "Bo1";
-  }
-
-  function deriveMatchDate(index: number) {
+  $: matches = rawItems.map((item, index): MatchRow => {
     const base = data.status.generatedAt ? new Date(data.status.generatedAt) : new Date();
     const anchor = Number.isNaN(base.getTime()) ? new Date() : base;
-    const dayOffset = Math.floor(index / 3);
-    const startOffset = Math.floor(Math.max(0, rawItems.length - 1) / 3);
-    const dt = new Date(anchor);
-    dt.setDate(dt.getDate() - (startOffset - dayOffset));
-    return dt;
-  }
-
-  function dayLabel(date: Date) {
-    return date.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
-  }
-
-  function statusLabel(status: MatchStatus) {
-    if (status === "completed") return "Completed";
-    if (status === "live") return "Live";
-    return "Scheduled";
-  }
-
-  function buildMapDetailsFromPayload(item: (typeof rawItems)[number], teamAName: string, teamBName: string, scoreA: number, scoreB: number) {
-    if (item.gameDetails && item.gameDetails.length > 0) {
-      const gameByGame = item.gameDetails.map((detail) => ({
-        label: `Game ${detail.gameNumber}`,
-        result: `${detail.winnerTeamName || (detail.winnerSide === "blue" ? detail.blueTeamName : detail.redTeamName)} win`,
-        duration: detail.duration || "N/A",
-        mapName: detail.mapName || "N/A"
-      }));
-
-      const pickSummary = item.gameDetails.flatMap((detail) => {
-        return [
-          { side: detail.blueTeamName, sideLabel: "Blue side", picks: detail.bluePicks, bans: detail.blueBans, gameNumber: detail.gameNumber, winnerSide: detail.winnerSide },
-          { side: detail.redTeamName, sideLabel: "Red side", picks: detail.redPicks, bans: detail.redBans, gameNumber: detail.gameNumber, winnerSide: detail.winnerSide }
-        ];
-      });
-
-      const first = item.gameDetails[0];
-      return {
-        gameByGame,
-        pickSummary,
-        quickHeroes: Array.from(
-          new Map(
-            item.gameDetails
-              .flatMap((detail) => [...detail.bluePicks, ...detail.redPicks])
-              .map((hero) => [hero.mlid, hero] as const)
-          ).values()
-        ).slice(0, 8),
-        mvp: first?.mvp || "N/A",
-        duration: first?.duration || "N/A",
-        mapLabel: first?.mapName || `Map #${item.matchId}`
-      };
-    }
-
-    const total = Math.max(1, scoreA + scoreB);
-    const fallbackGames = Array.from({ length: total }).map((_, i) => ({
-      label: `Game ${i + 1}`,
-      result: `${i % 2 === 0 ? teamAName : teamBName} win`,
-      duration: "N/A",
-      mapName: "N/A"
-    }));
-
-    return {
-      gameByGame: fallbackGames,
-      pickSummary: [
-        { side: teamAName, sideLabel: "Blue side", gameNumber: 1, picks: [], bans: [] },
-        { side: teamBName, sideLabel: "Red side", gameNumber: 1, picks: [], bans: [] }
-      ],
-      quickHeroes: [],
-      mvp: "N/A",
-      duration: "N/A",
-      mapLabel: item.roundLabel ?? `Map #${item.matchId}`
-    };
-  }
-
-  const matches: MatchRow[] = rawItems.map((item, index) => {
-    const when = item.matchDate
-      ? new Date(item.matchDate)
-      : deriveMatchDate(index);
+    const when = item.matchDate ? new Date(item.matchDate) : new Date(anchor.getTime() - (rawItems.length - index) * 28800000);
     const week = item.weekNumber ?? Math.floor(index / 9) + 1;
     const day = Math.floor((index % 9) / 3) + 1;
     const score = parseScoreline(item.scoreline);
-    const status = deriveStatus(item);
-
-    const teamAName = item.winnerTeam?.name ?? "TBD Team A";
-    const teamBName = item.loserTeam?.name ?? "TBD Team B";
-    const winnerName = item.winnerTeam?.name ?? "TBD";
-
-    const mapData = buildMapDetailsFromPayload(item, teamAName, teamBName, score.left, score.right);
+    const teamAName = item.winnerTeam?.name ?? "TBD";
+    const teamBName = item.loserTeam?.name ?? "TBD";
+    const games = item.gameDetails ?? [];
+    const g1 = games[0];
+    const winDraftPreview = g1 ? (g1.winnerSide === "blue" ? g1.bluePicks : g1.redPicks).slice(0, 5) : [];
 
     return {
       id: item.matchId,
       week,
       day,
-      dayLabel: dayLabel(when),
-      timeLabel: isNaN(when.getTime()) ? "—" : when.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
-      dateLabel: isNaN(when.getTime()) ? "—" : when.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
-      status,
-      format: deriveFormat(score.left, score.right),
+      dayLabel: Number.isNaN(when.getTime())
+        ? ""
+        : when.toLocaleDateString("id-ID", { weekday: "short", day: "numeric", month: "short" }),
+      roundLabel: item.roundLabel ?? "",
       scoreA: score.left,
       scoreB: score.right,
-      teamA: {
-        name: teamAName,
-        logo: logoOf(teamAName),
-        isWinner: status === "completed" && winnerName === teamAName
-      },
-      teamB: {
-        name: teamBName,
-        logo: logoOf(teamBName),
-        isWinner: status === "completed" && winnerName === teamBName
-      },
-      winnerName,
-      mvp: mapData.mvp,
-      duration: mapData.duration,
-      mapLabel: mapData.mapLabel,
-      gameByGame: mapData.gameByGame,
-      pickSummary: mapData.pickSummary,
-      blueRows: mapData.pickSummary?.filter((r: any) => r.sideLabel === "Blue side") ?? [],
-      redRows: mapData.pickSummary?.filter((r: any) => r.sideLabel === "Red side") ?? [],
-      gameNumbers: [...new Set(mapData.pickSummary?.map((r: any) => r.gameNumber) ?? [])].sort((a: number, b: number) => a - b),
-      quickHeroes: mapData.quickHeroes,
-      draftSummary: [...item.winnerAnalysis, ...item.loserAnalysis].slice(0, 4),
-      confidenceNote: item.confidenceReason ?? "No details available."
+      scoreline: `${score.left} - ${score.right}`,
+      teamA: { name: teamAName, logo: logoOf(teamAName) },
+      teamB: { name: teamBName, logo: logoOf(teamBName) },
+      winnerName: teamAName,
+      completed: Boolean((item.winnerTeam?.name ?? "").trim()),
+      draftEvalSummary: item.draftEvalSummary ?? g1?.draftEval ?? null,
+      winDraftPreview,
+      games
     };
   });
 
-  const weekGroups = matches.reduce<
-    Array<{
-      week: number;
-      days: Array<{ day: number; dayLabel: string; matches: MatchRow[] }>;
-      hidden: boolean;
-    }>
-  >((acc, match) => {
-    let week = acc.find((group) => group.week === match.week);
-    if (!week) {
-      week = { week: match.week, days: [], hidden: false };
-      acc.push(week);
-    }
-
-    let day = week.days.find((block) => block.day === match.day);
-    if (!day) {
-      day = { day: match.day, dayLabel: match.dayLabel, matches: [] };
-      week.days.push(day);
-    }
-
-    day.matches.push(match);
-    return acc;
-  }, []);
-
-  let hiddenWeeks: Record<number, boolean> = {};
-
-  function toggleWeek(week: number) {
-    hiddenWeeks = { ...hiddenWeeks, [week]: !hiddenWeeks[week] };
-  }
-
-  // Enhancement 4: Team Filter
-  const allTeamNames: string[] = Array.from(
+  $: allTeamNames = Array.from(
     new Set(
       rawItems.flatMap((item) =>
-        [item.winnerTeam?.name, item.loserTeam?.name].filter((n): n is string => !!n)
+        [item.winnerTeam?.name, item.loserTeam?.name].filter((n): n is string => Boolean(n))
       )
     )
   ).sort();
 
-  let selectedTeam: string = "";
-  let activeMatch: MatchRow | null = null;
-  let matchScreenshots: Array<{ id: number; url: string; caption: string | null; gameNumber: number }> = [];
-  let screenshotsLoading = false;
-
-  async function loadScreenshots(matchId: number) {
-    screenshotsLoading = true;
-    matchScreenshots = [];
-    try {
-      const res = await fetch(apiUrl(`/match-screenshots/${data.engine}/${matchId}`));
-      if (res.ok) {
-        const data = await res.json();
-        matchScreenshots = data.screenshots ?? [];
-      }
-    } catch { /* no screenshots */ }
-    screenshotsLoading = false;
-  }
-
-  
-  function openMatchDetails(m: MatchRow) {
-    activeMatch = m;
-    loadScreenshots(m.id);
-  }
-  function closeMatchDetails() {
+  // Reset local filter when switching league route
+  let lastEngine = data.engine;
+  $: if (data.engine !== lastEngine) {
+    lastEngine = data.engine;
+    selectedTeam = "";
+    hiddenWeeks = {};
     activeMatch = null;
     matchScreenshots = [];
   }
+
   $: filteredMatches = selectedTeam
     ? matches.filter((m) => m.teamA.name === selectedTeam || m.teamB.name === selectedTeam)
     : matches;
@@ -428,29 +289,28 @@
       const opponent = m.teamA.name === selectedTeam ? m.teamB.name : m.teamA.name;
       if (!opponentMap.has(opponent)) opponentMap.set(opponent, { wins: 0, losses: 0 });
       const rec = opponentMap.get(opponent)!;
-      if (m.status === "completed") {
+      if (m.completed) {
         if (m.winnerName === selectedTeam) rec.wins++;
         else rec.losses++;
       }
     }
     return Array.from(opponentMap.entries())
       .map(([opponent, rec]) => ({ opponent, ...rec }))
-      .sort((a, b) => b.wins - a.wins);
+      .sort((a, b) => b.wins - a.wins || a.losses - b.losses);
   })();
 
-  $: filteredWeekGroups = filteredMatches.reduce<
+  $: weekGroups = filteredMatches.reduce<
     Array<{
       week: number;
       days: Array<{ day: number; dayLabel: string; matches: MatchRow[] }>;
-      hidden: boolean;
     }>
   >((acc, match) => {
-    let week = acc.find((group) => group.week === match.week);
+    let week = acc.find((g) => g.week === match.week);
     if (!week) {
-      week = { week: match.week, days: [], hidden: false };
+      week = { week: match.week, days: [] };
       acc.push(week);
     }
-    let day = week.days.find((block) => block.day === match.day);
+    let day = week.days.find((d) => d.day === match.day);
     if (!day) {
       day = { day: match.day, dayLabel: match.dayLabel, matches: [] };
       week.days.push(day);
@@ -459,461 +319,715 @@
     return acc;
   }, []);
 
-  // Enhancement 5: Hero Win Rate
-  type HeroStat = { heroName: string; mlid: number; picks: number; wins: number };
-
-  const heroWinRateData: HeroStat[] = (() => {
-    const map = new Map<string, HeroStat>();
-    for (const item of rawItems) {
-      if (!item.gameDetails) continue;
-      for (const game of item.gameDetails) {
-        const teamPicks = [
-          ...game.bluePicks.map((h) => ({ hero: h, teamName: game.blueTeamName })),
-          ...game.redPicks.map((h) => ({ hero: h, teamName: game.redTeamName }))
-        ];
-        for (const { hero, teamName } of teamPicks) {
-          if (!map.has(hero.heroName)) map.set(hero.heroName, { heroName: hero.heroName, mlid: hero.mlid, picks: 0, wins: 0 });
-          const stat = map.get(hero.heroName)!;
-          stat.picks++;
-          if (game.winnerTeamName === teamName) stat.wins++;
-        }
-      }
-    }
-    return Array.from(map.values())
-      .sort((a, b) => b.picks - a.picks)
-      .slice(0, 20);
+  $: activeGame = activeMatch?.games.find((g) => g.gameNumber === activeGameNumber) ?? activeMatch?.games[0] ?? null;
+  $: activeGameShots = matchScreenshots.filter((ss) => ss.gameNumber === activeGame?.gameNumber);
+  $: simHref = (() => {
+    if (!activeGame) return `/draft-master?eng=${activeLeagueMeta.engKey}`;
+    const blue = activeGame.bluePicks.map((p) => p.mlid).filter((id) => id > 0).join(",");
+    const red = activeGame.redPicks.map((p) => p.mlid).filter((id) => id > 0).join(",");
+    const params = new URLSearchParams({ eng: activeLeagueMeta.engKey, side: "first" });
+    if (blue) params.set("a", blue);
+    if (red) params.set("e", red);
+    return `/draft-master?${params.toString()}`;
   })();
 
-  // Enhancement 6: Team Stats
-  type TeamStat = {
-    teamName: string;
-    logo: string;
-    wins: number;
-    losses: number;
-    winRate: number;
-    mostPickedHero: { heroName: string; mlid: number } | null;
-    mostBannedHero: { heroName: string; mlid: number } | null;
-  };
+  function toggleWeek(week: number) {
+    hiddenWeeks = { ...hiddenWeeks, [week]: !hiddenWeeks[week] };
+  }
 
-  const teamStatsData: TeamStat[] = (() => {
-    const map = new Map<string, {
-      wins: number;
-      losses: number;
-      pickedHeroes: Map<string, { mlid: number; count: number }>;
-      bannedHeroes: Map<string, { mlid: number; count: number }>;
-    }>();
-
-    function ensureTeam(name: string) {
-      if (!map.has(name)) map.set(name, { wins: 0, losses: 0, pickedHeroes: new Map(), bannedHeroes: new Map() });
-      return map.get(name)!;
+  async function loadScreenshots(matchId: number) {
+    screenshotsLoading = true;
+    matchScreenshots = [];
+    try {
+      const res = await fetch(apiUrl(`/match-screenshots/${data.engine}/${matchId}`));
+      if (res.ok) {
+        const json = await res.json();
+        matchScreenshots = json.screenshots ?? [];
+      }
+    } catch {
+      matchScreenshots = [];
+    } finally {
+      screenshotsLoading = false;
     }
+  }
 
-    for (const item of rawItems) {
-      if (!item.winnerTeam || !item.loserTeam) continue;
-      ensureTeam(item.winnerTeam.name).wins++;
-      ensureTeam(item.loserTeam.name).losses++;
+  function openMatchDetails(m: MatchRow) {
+    activeMatch = m;
+    activeGameNumber = m.games[0]?.gameNumber ?? 1;
+    void loadScreenshots(m.id);
+  }
 
-      if (!item.gameDetails) continue;
-      for (const game of item.gameDetails) {
-        for (const hero of game.bluePicks) {
-          const t = ensureTeam(game.blueTeamName);
-          const prev = t.pickedHeroes.get(hero.heroName);
-          t.pickedHeroes.set(hero.heroName, { mlid: hero.mlid, count: (prev?.count ?? 0) + 1 });
-        }
-        for (const hero of game.redPicks) {
-          const t = ensureTeam(game.redTeamName);
-          const prev = t.pickedHeroes.get(hero.heroName);
-          t.pickedHeroes.set(hero.heroName, { mlid: hero.mlid, count: (prev?.count ?? 0) + 1 });
-        }
-        // bans against blue = red team bans
-        for (const hero of game.redBans) {
-          const t = ensureTeam(game.blueTeamName);
-          const prev = t.bannedHeroes.get(hero.heroName);
-          t.bannedHeroes.set(hero.heroName, { mlid: hero.mlid, count: (prev?.count ?? 0) + 1 });
-        }
-        // bans against red = blue team bans
-        for (const hero of game.blueBans) {
-          const t = ensureTeam(game.redTeamName);
-          const prev = t.bannedHeroes.get(hero.heroName);
-          t.bannedHeroes.set(hero.heroName, { mlid: hero.mlid, count: (prev?.count ?? 0) + 1 });
-        }
-      }
-    }
+  function closeMatchDetails() {
+    activeMatch = null;
+    matchScreenshots = [];
+  }
 
-    return Array.from(map.entries()).map(([teamName, d]) => {
-      const total = d.wins + d.losses;
-      const winRate = total > 0 ? Math.round((d.wins / total) * 100) : 0;
-
-      let mostPickedHero: { heroName: string; mlid: number } | null = null;
-      let maxPicked = 0;
-      for (const [heroName, { mlid, count }] of d.pickedHeroes) {
-        if (count > maxPicked) { maxPicked = count; mostPickedHero = { heroName, mlid }; }
-      }
-
-      let mostBannedHero: { heroName: string; mlid: number } | null = null;
-      let maxBanned = 0;
-      for (const [heroName, { mlid, count }] of d.bannedHeroes) {
-        if (count > maxBanned) { maxBanned = count; mostBannedHero = { heroName, mlid }; }
-      }
-
-      return { teamName, logo: logoOf(teamName), wins: d.wins, losses: d.losses, winRate, mostPickedHero, mostBannedHero };
-    }).sort((a, b) => b.wins - a.wins);
-  })();
+  function handleKeydown(e: KeyboardEvent) {
+    if (e.key === "Escape" && activeMatch) closeMatchDetails();
+  }
 </script>
-<!-- Match Details Modal -->
+
+<svelte:head>
+  <title>{activeLeagueMeta.label} — DraftArenaX</title>
+</svelte:head>
+
+<svelte:window on:keydown={handleKeydown} />
+
 {#if activeMatch}
-<div class="modal-overlay" on:click={closeMatchDetails} transition:fade={{ duration: 150 }}>
-  <div class="modal-card" on:click|stopPropagation>
-    <div class="modal-header">
-      <h4>Match Details</h4>
-      <button class="modal-close" type="button" aria-label="Close" on:click={closeMatchDetails}>&times;</button>
-    </div>
-    <div class="modal-body">
-      {#if matchScreenshots.length > 0}
-        <section class="modal-section">
-          <h5>Match Screenshots</h5>
-          <div class="screenshot-grid">
-            {#each matchScreenshots as ss}
-              <div class="screenshot-item">
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" use:scrollLock on:click={closeMatchDetails} transition:fade={{ duration: 140 }}>
+    <div
+      class="modal-sheet"
+      role="dialog"
+      tabindex="-1"
+      aria-modal="true"
+      aria-label={`${activeMatch.teamA.name} vs ${activeMatch.teamB.name}`}
+      on:click|stopPropagation
+    >
+      <div class="sheet-handle" aria-hidden="true"></div>
+
+      <div class="modal-head">
+        <div class="mh-teams">
+          <div class="mh-team">
+            <img src={activeMatch.teamA.logo} alt="" width="24" height="24" on:error={onLogoError} />
+            <strong>{activeMatch.teamA.name}</strong>
+          </div>
+          <span class="mh-score">{activeMatch.scoreline}</span>
+          <div class="mh-team right">
+            <strong>{activeMatch.teamB.name}</strong>
+            <img src={activeMatch.teamB.logo} alt="" width="24" height="24" on:error={onLogoError} />
+          </div>
+        </div>
+        <button type="button" class="close-btn" aria-label={$t.common.close} on:click={closeMatchDetails}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        {#if activeMatch.games.length > 1}
+          <div class="game-pills" role="tablist">
+            {#each activeMatch.games as g (g.gameNumber)}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeGame?.gameNumber === g.gameNumber}
+                class="game-pill"
+                class:active={activeGame?.gameNumber === g.gameNumber}
+                on:click={() => (activeGameNumber = g.gameNumber)}
+              >
+                Game {g.gameNumber}
+              </button>
+            {/each}
+          </div>
+        {/if}
+
+        {#if activeGame}
+          {#if activeGame.mvp || activeGame.duration}
+            <div class="game-meta">
+              {#if activeGame.mvp}
+                <span class="gm-chip">MVP: <strong>{activeGame.mvp}</strong></span>
+              {/if}
+              {#if activeGame.duration}
+                <span class="gm-chip">{activeGame.duration}</span>
+              {/if}
+            </div>
+          {/if}
+
+          {#if activeGame.draftEval}
+            <div class="eval-strip verdict-{activeGame.draftEval.verdict}">
+              <span class="ev-badge">{verdictLabel(activeGame.draftEval.verdict)}</span>
+              <span class="ev-prob">
+                {$t.phase3.draftProbLbl}: <strong>{activeGame.draftEval.winnerDraftProb.toFixed(0)}%</strong> vs {activeGame.draftEval.loserDraftProb.toFixed(0)}%
+              </span>
+              <p class="ev-note">{verdictExplain(activeGame.draftEval.verdict)}</p>
+            </div>
+          {/if}
+
+          {#if activeGameShots.length > 0}
+            <div class="shot-grid">
+              {#each activeGameShots as ss (ss.id)}
                 <img src={ss.url} alt={`Game ${ss.gameNumber}`} loading="lazy" />
+              {/each}
+            </div>
+          {:else if screenshotsLoading}
+            <p class="muted-note">{$t.common.loading}</p>
+          {/if}
+
+          <div class="sides-grid">
+            <!-- Blue Side -->
+            <div class="side-panel blue" class:won={activeGame.winnerSide === "blue"}>
+              <div class="sp-head">
+                <div>
+                  <span class="sp-side">{$t.intel.blueSide}</span>
+                  <strong>{activeGame.blueTeamName}</strong>
+                </div>
+                {#if activeGame.winnerSide === "blue"}
+                  <span class="win-tag">{$t.intel.winner}</span>
+                {/if}
               </div>
-            {/each}
-          </div>
-        </section>
-      {:else if screenshotsLoading}
-        <section class="modal-section">
-          <p class="hero-empty">Loading screenshots...</p>
-        </section>
-      {/if}
-      <section class="modal-section">
-        <h5>Draft / Pick &amp; Ban</h5>
-        {#each activeMatch.gameNumbers as gameNum}
-          <h6 class="game-group-label">Game {gameNum}</h6>
-          <div class="draft-grid">
-            {#each activeMatch.blueRows as row}
-              {#if row.gameNumber === gameNum}
-                <div class="draft-col draft-col--blue draft-col--{row.winnerSide === 'blue' ? 'winner' : 'loser'}" style="grid-column: 1">
-                  <div class="draft-col-header">
-                    <p class="draft-team-label">{row.side.toUpperCase()}</p>
-                    {#if row.winnerSide === 'blue'}<span class="winner-badge">Winner</span>{/if}
-                  </div>
-                  <div class="hero-lines">
-                    <span class="hero-line-label">Picks:</span>
-                    <div class="hero-chip-wrap">
-                      {#if row.picks.length > 0}
-                        {#each row.picks as hero}
-                          <a class="hero-pick" href={`/counter-pick?hero=${hero.mlid}`} title={hero.heroName}>
-                            <div class="pick-portrait">
-                              <HeroAvatar name={hero.heroName} imageKey={imageKeyOf(hero.heroName)} size={32} />
-                            </div>
-                            <span class="pick-name">{hero.heroName}</span>
-                          </a>
-                        {/each}
-                      {:else}
-                        <span class="hero-empty">N/A</span>
-                      {/if}
-                    </div>
-                  </div>
-                  <div class="hero-lines">
-                    <span class="hero-line-label">Bans:</span>
-                    <div class="hero-chip-wrap hero-chip-wrap--ban">
-                      {#if row.bans.length > 0}
-                        {#each row.bans as hero}
-                          <a class="hero-avatar-ban" href={`/counter-pick?hero=${hero.mlid}`} title={hero.heroName}>
-                            <div class="ban-portrait">
-                              <HeroAvatar name={hero.heroName} imageKey={imageKeyOf(hero.heroName)} size={32} />
-                              <span class="ban-x">X</span>
-                            </div>
-                            <span class="ban-name">{hero.heroName}</span>
-                          </a>
-                        {/each}
-                      {:else}
-                        <span class="hero-empty">N/A</span>
-                      {/if}
-                    </div>
+
+              <div class="sp-sec">
+                <span class="sp-lbl">{$t.intel.picks}</span>
+                <div class="hero-list">
+                  {#each activeGame.bluePicks as h (`bp-${h.mlid}-${h.heroName}`)}
+                    <button type="button" class="hero-chip" on:click={() => openHeroSheet(h.mlid, "stats")}>
+                      <HeroAvatar name={h.heroName} imageKey={imageKeyOf(h)} size={30} />
+                      <span>{h.heroName}</span>
+                    </button>
+                  {/each}
+                </div>
+              </div>
+
+              {#if activeGame.blueBans.length > 0}
+                <div class="sp-sec">
+                  <span class="sp-lbl">{$t.intel.bans}</span>
+                  <div class="ban-list">
+                    {#each activeGame.blueBans as h (`bb-${h.mlid}-${h.heroName}`)}
+                      <button type="button" class="ban-chip" on:click={() => openHeroSheet(h.mlid, "counter")}>
+                        <HeroAvatar name={h.heroName} imageKey={imageKeyOf(h)} size={22} />
+                        <span>{h.heroName}</span>
+                      </button>
+                    {/each}
                   </div>
                 </div>
               {/if}
-            {/each}
-            {#each activeMatch.redRows as row}
-              {#if row.gameNumber === gameNum}
-                <div class="draft-col draft-col--red draft-col--{row.winnerSide === 'red' ? 'winner' : 'loser'}" style="grid-column: 2">
-                  <div class="draft-col-header">
-                    <p class="draft-team-label">{row.side.toUpperCase()}</p>
-                    {#if row.winnerSide === 'red'}<span class="winner-badge">Winner</span>{/if}
-                  </div>
-                  <div class="hero-lines">
-                    <span class="hero-line-label">Picks:</span>
-                    <div class="hero-chip-wrap">
-                      {#if row.picks.length > 0}
-                        {#each row.picks as hero}
-                          <a class="hero-pick" href={`/counter-pick?hero=${hero.mlid}`} title={hero.heroName}>
-                            <div class="pick-portrait">
-                              <HeroAvatar name={hero.heroName} imageKey={imageKeyOf(hero.heroName)} size={32} />
-                            </div>
-                            <span class="pick-name">{hero.heroName}</span>
-                          </a>
-                        {/each}
-                      {:else}
-                        <span class="hero-empty">N/A</span>
-                      {/if}
-                    </div>
-                  </div>
-                  <div class="hero-lines">
-                    <span class="hero-line-label">Bans:</span>
-                    <div class="hero-chip-wrap hero-chip-wrap--ban">
-                      {#if row.bans.length > 0}
-                        {#each row.bans as hero}
-                          <a class="hero-avatar-ban" href={`/counter-pick?hero=${hero.mlid}`} title={hero.heroName}>
-                            <div class="ban-portrait">
-                              <HeroAvatar name={hero.heroName} imageKey={imageKeyOf(hero.heroName)} size={32} />
-                              <span class="ban-x">X</span>
-                            </div>
-                            <span class="ban-name">{hero.heroName}</span>
-                          </a>
-                        {/each}
-                      {:else}
-                        <span class="hero-empty">N/A</span>
-                      {/if}
-                    </div>
+            </div>
+
+            <!-- Red Side -->
+            <div class="side-panel red" class:won={activeGame.winnerSide === "red"}>
+              <div class="sp-head">
+                <div>
+                  <span class="sp-side">{$t.intel.redSide}</span>
+                  <strong>{activeGame.redTeamName}</strong>
+                </div>
+                {#if activeGame.winnerSide === "red"}
+                  <span class="win-tag">{$t.intel.winner}</span>
+                {/if}
+              </div>
+
+              <div class="sp-sec">
+                <span class="sp-lbl">{$t.intel.picks}</span>
+                <div class="hero-list">
+                  {#each activeGame.redPicks as h (`rp-${h.mlid}-${h.heroName}`)}
+                    <button type="button" class="hero-chip" on:click={() => openHeroSheet(h.mlid, "stats")}>
+                      <HeroAvatar name={h.heroName} imageKey={imageKeyOf(h)} size={30} />
+                      <span>{h.heroName}</span>
+                    </button>
+                  {/each}
+                </div>
+              </div>
+
+              {#if activeGame.redBans.length > 0}
+                <div class="sp-sec">
+                  <span class="sp-lbl">{$t.intel.bans}</span>
+                  <div class="ban-list">
+                    {#each activeGame.redBans as h (`rb-${h.mlid}-${h.heroName}`)}
+                      <button type="button" class="ban-chip" on:click={() => openHeroSheet(h.mlid, "counter")}>
+                        <HeroAvatar name={h.heroName} imageKey={imageKeyOf(h)} size={22} />
+                        <span>{h.heroName}</span>
+                      </button>
+                    {/each}
                   </div>
                 </div>
               {/if}
-            {/each}
+            </div>
           </div>
-        {/each}
-      </section>
+
+          <a class="sim-cta" href={simHref} on:click={closeMatchDetails}>
+            {$t.intel.simulateGame} →
+          </a>
+        {/if}
+      </div>
     </div>
   </div>
-</div>
 {/if}
 
-
 <section class="intel-page">
-  <header class="intel-header">
-    <a class="back-link" href="/">← Back to Landing</a>
-    <h1>{data.label}</h1>
-    <p class="meta-line">Maps: {data.status?.totalMaps ?? 0} · Readiness: {data.status?.readiness ?? "unknown"}</p>
-    {#if data.engine === "mct-2026"}
-      <p class="meta-line">
-        A-Tier · $50,000 USD · Dec 9–13, 2026 (ICT) · Group Stage (Bo1/Bo3), LCQ (Bo1), Knockout (Bo3/Bo5/Bo7) · 4 M8 Slots (Team Falcons Academy visa forfeiture → 5th-place tiebreaker winner Tenacity)
-      </p>
-    {/if}
-  </header>
+  <div class="sticky-dock">
+    <div class="dock-top">
+      <a class="back-link" href="/tournaments">← {$t.intel.backToTournaments}</a>
+      <span class="stat-meta">{matches.length} {$t.intel.matchesUnit} · {data.status?.totalMaps ?? 0} {$t.intel.mapsUnit}</span>
+    </div>
 
-  {#if standings.length > 0}
-    <section class="standings-card">
-      <h2>Standings</h2>
-      <table class="standings-table">
-        <thead>
-          <tr>
-            <th>#</th>
-            <th>Team</th>
-            <th>W</th>
-            <th>L</th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each standings as row, i}
-            <tr>
-              <td class="rank">{i + 1}</td>
-              <td class="team-cell">
-                <img src={row.logo} alt={row.teamName} on:error={onLogoError} />
-                <span>{row.teamName.toUpperCase()}</span>
-              </td>
-              <td class="wins">{row.wins}</td>
-              <td class="losses">{row.losses}</td>
-            </tr>
+    <div class="league-rail" role="tablist">
+      {#each LEAGUES as lg (lg.slug)}
+        <a
+          class="lg-pill"
+          class:active={lg.slug === data.engine}
+          href={`/tournament-intelligence/${lg.slug}`}
+        >
+          {lg.label}
+        </a>
+      {/each}
+    </div>
+
+    <div class="tab-track" role="tablist">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === "results"}
+        class="tab-btn"
+        class:active={activeTab === "results"}
+        on:click={() => (activeTab = "results")}
+      >
+        {$t.intel.tabResults}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === "standings"}
+        class="tab-btn"
+        class:active={activeTab === "standings"}
+        on:click={() => (activeTab = "standings")}
+      >
+        {$t.intel.tabStandings}
+      </button>
+    </div>
+  </div>
+
+  {#if activeTab === "standings"}
+    <section class="panel-card">
+      {#if standings.length === 0}
+        <p class="empty-msg">{$t.intel.emptyStandings}</p>
+      {:else}
+        <div class="stand-list">
+          <div class="stand-head">
+            <span>#</span>
+            <span>{$t.intel.team}</span>
+            <span>W</span>
+            <span>L</span>
+          </div>
+          {#each standings as row, i (row.teamName)}
+            <button
+              type="button"
+              class="stand-row"
+              on:click={() => {
+                selectedTeam = row.teamName;
+                activeTab = "results";
+              }}
+            >
+              <span class="s-rank" class:top={i < 3}>{i + 1}</span>
+              <div class="s-team">
+                <img src={row.logo} alt="" width="24" height="24" on:error={onLogoError} />
+                <strong>{row.teamName}</strong>
+              </div>
+              <span class="s-win">{row.wins}</span>
+              <span class="s-loss">{row.losses}</span>
+            </button>
           {/each}
-        </tbody>
-      </table>
+        </div>
+      {/if}
     </section>
-  {/if}
-
-  <section class="schedule-card">
-    <h2>Tournament Schedule / Results</h2>
-
-    <!-- Enhancement 4: Team Filter -->
+  {:else}
     {#if allTeamNames.length > 0}
-      <div class="team-filter-row">
-        <label class="team-filter-label" for="team-select">Filter by team:</label>
-        <select id="team-select" class="team-filter-select" bind:value={selectedTeam}>
-        <option value="">All Teams</option>
-        {#each allTeamNames as name}
-          <option value={name}>{name.toUpperCase()}</option>
-        {/each}
+      <div class="filter-bar">
+        <select aria-label={$t.intel.filterTeam} class="team-select" bind:value={selectedTeam}>
+          <option value="">{$t.intel.allTeams}</option>
+          {#each allTeamNames as name (name)}
+            <option value={name}>{name}</option>
+          {/each}
         </select>
         {#if selectedTeam}
-          <button type="button" class="week-toggle" on:click={() => (selectedTeam = "")}>Clear</button>
+          <button type="button" class="clear-btn" on:click={() => (selectedTeam = "")}>
+            {$t.common.reset}
+          </button>
         {/if}
       </div>
 
       {#if selectedTeam && headToHead.length > 0}
-        <div class="h2h-card">
-          <p class="h2h-title">Head-to-Head · {selectedTeam.toUpperCase()}</p>
-          <table class="standings-table">
-            <thead>
-              <tr><th>Opponent</th><th>W</th><th>L</th></tr>
-            </thead>
-            <tbody>
-              {#each headToHead as row}
-                <tr>
-                  <td class="team-cell">
-                    <img src={logoOf(row.opponent)} alt={row.opponent} width="20" height="20" on:error={onLogoError} />
-                    <span>{row.opponent.toUpperCase()}</span>
-                  </td>
-                  <td class="wins">{row.wins}</td>
-                  <td class="losses">{row.losses}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
+        <section class="panel-card">
+          <h2 class="sec-title">{$t.intel.h2hTitle} · {selectedTeam}</h2>
+          <div class="stand-list">
+            <div class="stand-head h2h">
+              <span>{$t.intel.opponent}</span>
+              <span>W</span>
+              <span>L</span>
+            </div>
+            {#each headToHead as row (row.opponent)}
+              <div class="stand-row h2h static">
+                <div class="s-team">
+                  <img src={logoOf(row.opponent)} alt="" width="20" height="20" on:error={onLogoError} />
+                  <strong>{row.opponent}</strong>
+                </div>
+                <span class="s-win">{row.wins}</span>
+                <span class="s-loss">{row.losses}</span>
+              </div>
+            {/each}
+          </div>
+        </section>
       {/if}
     {/if}
 
-    {#if filteredWeekGroups.length === 0}
-      <article class="empty-state"><p>No matches this week.</p></article>
+    {#if weekGroups.length === 0}
+      <div class="panel-card">
+        <p class="empty-msg">{$t.intel.emptyMatches}</p>
+      </div>
     {:else}
-      {#each filteredWeekGroups as week}
-        <article class="week-block">
-          <header class="week-header">
-            <h3>Week {week.week}</h3>
-            <button type="button" class="week-toggle" on:click={() => toggleWeek(week.week)}>
-              {hiddenWeeks[week.week] ? "Show" : "Hide"}
-            </button>
-          </header>
+      <div class="weeks-stack">
+        {#each weekGroups as week (week.week)}
+          <section class="week-block">
+            <header class="week-head">
+              <h2>{$t.intel.week} {week.week}</h2>
+              <button type="button" class="week-toggle" on:click={() => toggleWeek(week.week)}>
+                {hiddenWeeks[week.week] ? $t.intel.show : $t.intel.hide}
+              </button>
+            </header>
 
-          {#if !hiddenWeeks[week.week]}
-            {#if week.days.length === 0}
-              <article class="empty-state"><p>No matches this week.</p></article>
-            {:else}
-              {#each week.days as day}
-                <section class="day-block">
-                  <header class="day-header">
-                    <h4>Day {day.day}{#if day.dayLabel && day.dayLabel !== 'Invalid Date'} · {day.dayLabel}{/if}</h4>
-                  </header>
+            {#if !hiddenWeeks[week.week]}
+              {#each week.days as day (`${week.week}-${day.day}`)}
+                <div class="day-group">
+                  <h3 class="day-label">
+                    {$t.intel.day} {day.day}{#if day.dayLabel} · {day.dayLabel}{/if}
+                  </h3>
+                  <div class="match-list">
+                    {#each day.matches as match (match.id)}
+                      <button
+                        type="button"
+                        class="match-card"
+                        disabled={!match.completed}
+                        on:click={() => openMatchDetails(match)}
+                      >
+                        <div class="mc-top">
+                          <span class="mc-round">{match.roundLabel || activeLeagueMeta.label}</span>
+                          {#if match.draftEvalSummary}
+                            <span class="ev-pill verdict-{match.draftEvalSummary.verdict}">
+                              {verdictLabel(match.draftEvalSummary.verdict)}
+                            </span>
+                          {/if}
+                        </div>
 
-                  {#if day.matches.length === 0}
-                    <article class="empty-state"><p>No matches this day.</p></article>
-                  {:else}
-                    <div class="match-list">
-                      {#each day.matches as match}
-                        <article class={`match-card status-${match.status}`} class:clickable={match.status === "completed"} on:click={() => match.status === "completed" && openMatchDetails(match)}>
-                          <div class="match-main">
-                            <div class="team-box">
-                              <img src={match.teamA.logo} alt={match.teamA.name} loading="lazy" decoding="async" on:error={onLogoError} />
-                              <span>{match.teamA.name.toUpperCase()}</span>
-                            </div>
-                            <div class="score-box">
-                              <span class="score-value">{match.scoreA} - {match.scoreB}</span>
-                            </div>
-                            <div class="team-box team-box--right">
-                              <span>{match.teamB.name.toUpperCase()}</span>
-                              <img src={match.teamB.logo} alt={match.teamB.name} loading="lazy" decoding="async" on:error={onLogoError} />
-                            </div>
+                        <div class="mc-score-row">
+                          <div class="mc-team">
+                            <img src={match.teamA.logo} alt="" width="24" height="24" loading="lazy" decoding="async" on:error={onLogoError} />
+                            <strong>{match.teamA.name}</strong>
                           </div>
-                        </article>
-                      {/each}
-                    </div>
-                  {/if}
-                </section>
+                          <span class="score-pill">{match.scoreline}</span>
+                          <div class="mc-team right">
+                            <strong>{match.teamB.name}</strong>
+                            <img src={match.teamB.logo} alt="" width="24" height="24" loading="lazy" decoding="async" on:error={onLogoError} />
+                          </div>
+                        </div>
+
+                        {#if match.winDraftPreview.length > 0 || match.completed}
+                          <div class="mc-foot">
+                            <div class="mc-avatars">
+                              {#each match.winDraftPreview as h (`prev-${match.id}-${h.mlid}`)}
+                                <HeroAvatar name={h.heroName} imageKey={imageKeyOf(h)} size={22} />
+                              {/each}
+                            </div>
+                            <span class="mc-cta">{$t.intel.viewDraft} →</span>
+                          </div>
+                        {/if}
+                      </button>
+                    {/each}
+                  </div>
+                </div>
               {/each}
             {/if}
-          {/if}
-        </article>
-      {/each}
+          </section>
+        {/each}
+      </div>
     {/if}
-  </section>
+  {/if}
 </section>
 
 <style>
   .intel-page {
     display: grid;
     gap: 12px;
-    max-width: 100%;
-    overflow-x: hidden;
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 0 12px 28px;
+    min-width: 0;
   }
 
-  .intel-header,
-  .schedule-card,
-  .week-block,
-  .empty-state {
-    border: 1px solid rgba(123, 220, 255, 0.14);
-    border-radius: 14px;
-    background: rgba(9, 18, 34, 0.6);
-    padding: 12px;
-    overflow: hidden;
+  .sticky-dock {
+    position: sticky;
+    top: 50px;
+    z-index: 35;
+    display: grid;
+    gap: 8px;
+    margin: 0 -12px;
+    padding: 10px 12px 8px;
+    background: var(--bg-glass);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .dock-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
   }
 
   .back-link {
-    color: var(--muted);
+    font-size: 0.76rem;
+    font-weight: 800;
+    color: var(--accent-gold);
     text-decoration: none;
   }
 
-  h1,
-  h2,
-  h3,
-  h4,
-  h5,
-  p {
-    margin: 0;
+  .stat-meta {
+    font-size: 0.68rem;
+    font-weight: 700;
+    color: var(--text-muted);
   }
 
-  .intel-header {
-    display: grid;
+  .league-rail {
+    display: flex;
     gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
 
-  .meta-line,
-  .method-note {
-    color: var(--muted);
-    font-size: 0.88rem;
+  .league-rail::-webkit-scrollbar {
+    display: none;
   }
 
-  .schedule-card {
+  .lg-pill {
+    flex-shrink: 0;
+    min-height: 30px;
+    display: inline-flex;
+    align-items: center;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .lg-pill.active {
+    border-color: var(--border-active);
+    background: var(--accent-gold-bg);
+    color: var(--accent-gold);
+    font-weight: 800;
+  }
+
+  .tab-track {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    padding: 3px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+  }
+
+  .tab-btn {
+    min-height: 32px;
+    border-radius: 9px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.74rem;
+    font-weight: 700;
+  }
+
+  .tab-btn.active {
+    border-color: rgba(245, 184, 65, 0.35);
+    background: var(--bg-elevated);
+    color: var(--accent-gold);
+    font-weight: 800;
+  }
+
+  .panel-card {
+    display: grid;
+    gap: 10px;
+    padding: 12px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+  }
+
+  .sec-title {
+    margin: 0;
+    font-size: 0.84rem;
+    font-weight: 800;
+    color: var(--text-primary);
+  }
+
+  .empty-msg,
+  .muted-note {
+    margin: 0;
+    text-align: center;
+    padding: 14px 8px;
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+  }
+
+  .stand-list {
+    display: grid;
+    gap: 4px;
+  }
+
+  .stand-head,
+  .stand-row {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr) 34px 34px;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 8px;
+    border-radius: 10px;
+  }
+
+  .stand-head.h2h,
+  .stand-row.h2h {
+    grid-template-columns: minmax(0, 1fr) 34px 34px;
+  }
+
+  .stand-head {
+    font-size: 0.62rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+    padding-bottom: 4px;
+  }
+
+  .stand-head span:nth-last-child(-n+2) {
+    text-align: center;
+  }
+
+  .stand-row {
+    width: 100%;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    text-align: left;
+  }
+
+  .stand-row:not(.static):active {
+    border-color: var(--border-active);
+  }
+
+  .s-rank {
+    font-family: var(--font-display);
+    font-size: 0.8rem;
+    font-weight: 800;
+    color: var(--text-muted);
+  }
+
+  .s-rank.top {
+    color: var(--accent-gold);
+  }
+
+  .s-team {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .s-team img {
+    border-radius: 5px;
+    object-fit: contain;
+    flex-shrink: 0;
+  }
+
+  .s-team strong {
+    font-size: 0.8rem;
+    font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .s-win,
+  .s-loss {
+    font-family: var(--font-display);
+    font-size: 0.82rem;
+    font-weight: 800;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .s-win { color: var(--accent-emerald); }
+  .s-loss { color: var(--accent-crimson); }
+
+  .filter-bar {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .team-select {
+    flex: 1;
+    min-width: 0;
+    min-height: 38px;
+    padding: 0 11px;
+    border-radius: 10px;
+    border: 1px solid var(--border-default);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+
+  .clear-btn,
+  .week-toggle {
+    flex-shrink: 0;
+    min-height: 34px;
+    padding: 0 12px;
+    border-radius: 9px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font-size: 0.72rem;
+    font-weight: 700;
+  }
+
+  .weeks-stack {
     display: grid;
     gap: 10px;
   }
 
   .week-block {
     display: grid;
-    gap: 8px;
-    padding: 10px;
+    gap: 10px;
+    padding: 12px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
   }
 
-  .week-header {
+  .week-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     padding-bottom: 6px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    border-bottom: 1px solid var(--border-subtle);
   }
 
-  .week-toggle {
-    border: 1px solid rgba(255, 255, 255, 0.28);
-    background: rgba(255, 255, 255, 0.04);
-    color: #d7ecff;
-    border-radius: 8px;
-    padding: 4px 10px;
-    font-weight: 700;
-    cursor: pointer;
+  .week-head h2 {
+    margin: 0;
+    font-size: 0.9rem;
+    font-weight: 800;
+    color: var(--text-primary);
   }
 
-  .day-block {
+  .day-group {
     display: grid;
-    gap: 8px;
+    gap: 7px;
   }
 
-  .day-header {
-    position: sticky;
-    top: 8px;
-    z-index: 2;
-    border: 1px solid rgba(123, 220, 255, 0.2);
-    border-radius: 10px;
-    background: rgba(14, 24, 42, 0.9);
-    padding: 7px 10px;
+  .day-label {
+    margin: 0;
+    font-size: 0.68rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
   }
 
   .match-list {
@@ -922,597 +1036,477 @@
   }
 
   .match-card {
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 10px;
-    background: rgba(7, 13, 24, 0.88);
-    padding: 9px;
-    max-width: 100%;
-    overflow: hidden;
-  }
-
-  .match-card.clickable {
-    cursor: pointer;
-    transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
-  }
-  .match-card.clickable:hover {
-    border-color: rgba(123, 220, 255, 0.35);
-    background: rgba(15, 22, 38, 0.95);
-    box-shadow: 0 0 12px rgba(123, 220, 255, 0.08);
-  }
-
-  .match-card.status-completed {
-    border-color: rgba(123, 220, 255, 0.24);
-  }
-
-  .match-card.status-live {
-    border-color: rgba(255, 180, 92, 0.35);
-  }
-
-  .match-main {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-width: 0;
-  }
-
-  .team-box {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 8px;
-    padding: 6px 8px;
-    min-width: 0;
-    flex: 1;
-    overflow: hidden;
-  }
-
-  .team-box--right {
-    flex-direction: row-reverse;
-    text-align: right;
-  }
-
-  .team-box img {
-    width: 28px;
-    height: 28px;
-    object-fit: contain;
-    border-radius: 6px;
-    flex-shrink: 0;
-  }
-
-  .team-box span {
-    font-weight: 700;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    min-width: 0;
-  }
-
-  .score-box {
-    flex-shrink: 0;
-    text-align: center;
-    min-width: 52px;
-  }
-
-  .score-value {
-    font-size: 1.02rem;
-    font-weight: 800;
-  }
-
-  /* Modal */
-  .modal-overlay {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.65);
-    z-index: 200;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 16px;
-  }
-  .modal-card {
-    background: #0f1729;
-    border: 1px solid rgba(101, 137, 196, 0.35);
-    border-radius: 14px;
-    width: min(600px, 100%);
-    max-height: 85vh;
-    overflow-y: auto;
     display: grid;
-    gap: 0;
-    box-shadow: 0 24px 48px rgba(0, 0, 0, 0.5);
+    gap: 8px;
+    width: 100%;
+    padding: 11px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 140ms ease;
   }
-  .modal-header {
+
+  .match-card:not(:disabled):active {
+    border-color: var(--border-active);
+  }
+
+  .mc-top {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 14px 16px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    position: sticky;
-    top: 0;
-    background: #0f1729;
-    z-index: 1;
-  }
-  .modal-header h4 {
-    font-size: 0.95rem;
-    color: #cdeaff;
-    margin: 0;
-  }
-  .modal-close {
-    background: none;
-    border: none;
-    color: rgba(148, 163, 184, 0.8);
-    font-size: 1.3rem;
-    cursor: pointer;
-    padding: 4px 8px;
-    line-height: 1;
-  }
-  .modal-close:hover {
-    color: #fff;
-  }
-  .modal-body {
-    padding: 12px 16px 16px;
-    display: grid;
-    gap: 12px;
-  }
-  .modal-section {
-    display: grid;
-    gap: 4px;
-  }
-  .modal-section h5 {
-    font-size: 0.85rem;
-    color: #9fe7ff;
-    margin: 0;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-  }
-  .modal-section p {
-    font-size: 0.8rem;
-    color: rgba(203, 213, 225, 0.85);
-    margin: 0;
-  }
-
-  @media (max-width: 820px) {
-    .modal-card {
-      max-height: 92vh;
-      width: 100%;
-    }
-    .modal-overlay {
-      padding: 8px;
-    }
-  }
-
-
-  .details-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
     gap: 8px;
   }
 
-  .detail-card {
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    border-radius: 8px;
-    padding: 8px;
-    display: grid;
-    gap: 4px;
-  }
-
-  .detail-card h5 {
-    font-size: 0.82rem;
-    color: #cdeaff;
-    margin-bottom: 2px;
-  }
-
-  .draft-summary {
-    margin-top: 0;
-  }
-
-  .confidence-note {
-    color: #9fe7ff;
-  }
-
-  .quick-hero-row {
-    display: grid;
-    gap: 4px;
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
-    padding-top: 6px;
-  }
-
-  .quick-hero-label {
-    color: var(--muted);
-    font-size: 0.76rem;
+  .mc-round {
+    font-size: 0.62rem;
     font-weight: 700;
+    color: var(--text-muted);
   }
 
-  .hero-lines {
-    display: grid;
-    gap: 4px;
-  }
-
-  .hero-line-label {
-    color: var(--muted);
-    font-size: 0.78rem;
-    font-weight: 700;
-  }
-
-  .hero-chip {
-    font-size: 0.76rem;
-    color: #bde7ff;
-    text-decoration: none;
-    border: 1px solid rgba(123, 220, 255, 0.3);
+  .ev-pill,
+  .ev-badge {
+    font-size: 0.6rem;
+    font-weight: 800;
+    padding: 2px 7px;
     border-radius: 999px;
-    padding: 2px 8px;
-    background: rgba(13, 44, 72, 0.5);
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--text-secondary);
+    white-space: nowrap;
   }
 
-  .hero-chip:hover {
-    border-color: rgba(123, 220, 255, 0.55);
-    background: rgba(18, 58, 92, 0.65);
+  .ev-pill.verdict-draft_diff,
+  .eval-strip.verdict-draft_diff .ev-badge {
+    background: var(--accent-gold-bg);
+    color: var(--accent-gold);
   }
 
-  .hero-chip-ban {
-    border-color: rgba(255, 140, 140, 0.35);
-    background: rgba(74, 22, 22, 0.45);
-    color: #ffd0d0;
+  .ev-pill.verdict-outplay_diff,
+  .eval-strip.verdict-outplay_diff .ev-badge {
+    background: var(--accent-emerald-bg);
+    color: var(--accent-emerald);
   }
 
-  .hero-chip-ban:hover {
-    border-color: rgba(255, 140, 140, 0.58);
-    background: rgba(94, 26, 26, 0.62);
-  }
-
-  .hero-empty {
-    color: var(--muted);
-    font-size: 0.76rem;
-  }
-
-  .screenshot-grid {
+  .mc-score-row {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-    gap: 12px;
-    margin-top: 6px;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
   }
-  .screenshot-item img {
-    width: 100%;
+
+  .mc-team {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .mc-team.right {
+    justify-content: flex-end;
+    text-align: right;
+  }
+
+  .mc-team img {
+    border-radius: 5px;
+    object-fit: contain;
+    flex-shrink: 0;
+  }
+
+  .mc-team strong {
+    font-size: 0.78rem;
+    font-weight: 800;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .score-pill {
+    font-family: var(--font-display);
+    font-size: 0.84rem;
+    font-weight: 800;
+    padding: 3px 9px;
     border-radius: 8px;
-    border: 1px solid rgba(123, 220, 255, 0.15);
-    cursor: pointer;
-    transition: transform 0.15s;
-  }
-  .screenshot-item img:hover {
-    transform: scale(1.02);
-  }
-  .screenshot-caption {
-    color: var(--muted);
-    font-size: 0.72rem;
-    margin: 4px 0 0 0;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
-
-  .game-group-label {
-    font-size: 0.72rem;
-    font-weight: 700;
-    color: rgba(123, 220, 255, 0.6);
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    margin: 10px 0 4px 0;
-    padding: 0;
-  }
-  .game-group-label:first-of-type {
-    margin-top: 0;
+  .mc-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-subtle);
   }
 
-  .draft-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
-    margin-top: 4px;
+  .mc-avatars {
+    display: flex;
+    align-items: center;
+    gap: 3px;
   }
-  .draft-col {
+
+  .mc-cta {
+    font-size: 0.7rem;
+    font-weight: 800;
+    color: var(--accent-gold);
+    white-space: nowrap;
+  }
+
+  /* Match Detail Bottom Sheet / Modal */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    background: rgba(5, 7, 12, 0.76);
+    backdrop-filter: blur(5px);
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    overscroll-behavior: contain;
+  }
+
+  @media (min-width: 720px) {
+    .modal-backdrop {
+      align-items: center;
+      padding: 16px;
+    }
+  }
+
+  .modal-sheet {
+    width: 100%;
+    max-width: 680px;
+    max-height: 90dvh;
     display: flex;
     flex-direction: column;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-default);
+    border-bottom: none;
+    border-radius: 20px 20px 0 0;
+    padding: 8px 14px calc(16px + env(safe-area-inset-bottom));
+    box-shadow: var(--shadow-sheet);
+    overflow: hidden;
+  }
+
+  @media (min-width: 720px) {
+    .modal-sheet {
+      border-bottom: 1px solid var(--border-default);
+      border-radius: 18px;
+      padding: 14px 18px 18px;
+    }
+  }
+
+  .sheet-handle {
+    width: 36px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(235, 240, 255, 0.22);
+    margin: 0 auto 10px;
+    flex-shrink: 0;
+  }
+
+  @media (min-width: 720px) {
+    .sheet-handle { display: none; }
+  }
+
+  .modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+  }
+
+  .mh-teams {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 7px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .mh-team {
+    display: flex;
+    align-items: center;
     gap: 6px;
-    border-radius: 8px;
-    padding: 8px;
+    min-width: 0;
   }
-  .draft-col--blue {
-    background: rgba(59, 130, 246, 0.06);
-    border: 1px solid rgba(59, 130, 246, 0.15);
+
+  .mh-team.right {
+    justify-content: flex-end;
+    text-align: right;
   }
-  .draft-col--red {
-    background: rgba(239, 68, 68, 0.06);
-    border: 1px solid rgba(239, 68, 68, 0.15);
+
+  .mh-team img {
+    border-radius: 5px;
+    object-fit: contain;
+    flex-shrink: 0;
   }
-  .draft-team-label {
+
+  .mh-team strong {
     font-size: 0.78rem;
+    font-weight: 800;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mh-score {
+    font-family: var(--font-display);
+    font-size: 0.88rem;
+    font-weight: 800;
+    color: var(--accent-gold);
+    white-space: nowrap;
+  }
+
+  .close-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+
+  .modal-body {
+    display: grid;
+    gap: 10px;
+    padding-top: 10px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .game-pills {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .game-pills::-webkit-scrollbar { display: none; }
+
+  .game-pill {
+    flex-shrink: 0;
+    min-height: 30px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: 0.72rem;
     font-weight: 700;
-    color: #e0f2ff;
+  }
+
+  .game-pill.active {
+    border-color: var(--border-active);
+    background: var(--accent-gold-bg);
+    color: var(--accent-gold);
+    font-weight: 800;
+  }
+
+  .game-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .gm-chip {
+    font-size: 0.68rem;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+  }
+
+  .gm-chip strong { color: var(--text-primary); }
+
+  .eval-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    padding: 9px 10px;
+    border-radius: 10px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .ev-prob {
+    font-size: 0.7rem;
+    color: var(--text-secondary);
+  }
+
+  .ev-prob strong { color: var(--text-primary); }
+
+  .ev-note {
     margin: 0;
-    padding: 2px 0;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    width: 100%;
+    font-size: 0.7rem;
+    color: var(--text-secondary);
   }
-  .draft-col--blue .draft-team-label {
-    color: #93c5fd;
+
+  .shot-grid {
+    display: grid;
+    gap: 8px;
   }
-  .draft-col--red .draft-team-label {
-    color: #fca5a5;
+
+  .shot-grid img {
+    width: 100%;
+    border-radius: 10px;
+    border: 1px solid var(--border-subtle);
   }
-  .draft-col-header {
+
+  .sides-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  @media (min-width: 600px) {
+    .sides-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .side-panel {
+    display: grid;
+    gap: 9px;
+    padding: 10px;
+    border-radius: 12px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .side-panel.blue.won { border-color: rgba(59, 130, 246, 0.42); }
+  .side-panel.red.won { border-color: rgba(244, 63, 94, 0.42); }
+
+  .sp-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 6px;
   }
-  .winner-badge {
+
+  .sp-side {
+    display: block;
+    font-size: 0.58rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+  }
+
+  .side-panel.blue .sp-side { color: #60a5fa; }
+  .side-panel.red .sp-side { color: #fb7185; }
+
+  .sp-head strong {
+    font-size: 0.82rem;
+    font-weight: 800;
+    color: var(--text-primary);
+  }
+
+  .win-tag {
+    font-size: 0.58rem;
+    font-weight: 800;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--accent-emerald-bg);
+    color: var(--accent-emerald);
+  }
+
+  .sp-sec {
+    display: grid;
+    gap: 5px;
+  }
+
+  .sp-lbl {
     font-size: 0.6rem;
     font-weight: 800;
     text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: #1a1a2e;
-    background: linear-gradient(135deg, #fbbf24, #f59e0b);
-    border-radius: 6px;
-    padding: 2px 8px;
-    box-shadow: 0 0 8px rgba(251, 191, 36, 0.3);
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
   }
-  .draft-col--winner {
-    border-color: rgba(251, 191, 36, 0.35) !important;
-    box-shadow: 0 0 12px rgba(251, 191, 36, 0.08);
+
+  .hero-list {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 5px;
   }
-  .draft-col--loser {
-    opacity: 0.7;
-  }
-  .draft-vs {
-    display: none;
-  }
-  .hero-lines {
+
+  .hero-chip {
     display: flex;
     flex-direction: column;
+    align-items: center;
     gap: 3px;
+    padding: 4px 2px;
+    border-radius: 8px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    min-width: 0;
   }
-  .hero-line-label {
-    font-size: 0.68rem;
-    font-weight: 600;
-    color: rgba(148, 163, 184, 0.8);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
+
+  .hero-chip span {
+    font-size: 0.56rem;
+    font-weight: 700;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .hero-chip-wrap {
+
+  .ban-list {
     display: flex;
     flex-wrap: wrap;
     gap: 5px;
   }
-  .hero-chip-wrap--ban {
-    gap: 4px;
-  }
-  .hero-avatar-ban {
-    display: flex;
-    flex-direction: column;
+
+  .ban-chip {
+    display: inline-flex;
     align-items: center;
-    gap: 2px;
-    text-decoration: none;
-    color: inherit;
-    font-size: 0.6rem;
-    width: 40px;
-    text-align: center;
-    position: relative;
+    gap: 4px;
+    padding: 2px 7px 2px 3px;
+    border-radius: 999px;
+    border: 1px solid rgba(244, 63, 94, 0.25);
+    background: rgba(244, 63, 94, 0.07);
+    color: var(--text-secondary);
+    font-size: 0.62rem;
+    font-weight: 700;
   }
-  .ban-portrait {
-    position: relative;
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
-    overflow: hidden;
-    border: 1.5px solid rgba(239, 68, 68, 0.35);
-  }
-  .ban-portrait img {
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
-    object-fit: cover;
-    opacity: 0.35;
-    filter: grayscale(0.6);
-  }
-  .ban-x {
-    position: absolute;
-    inset: 0;
-    display: flex;
+
+  .sim-cta {
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: rgba(127, 29, 29, 0.6);
-    border-radius: 50%;
-    font-size: 10px;
-    color: #fff;
-    font-weight: 900;
-    z-index: 2;
-    pointer-events: none;
-  }
-  .ban-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    max-width: 40px;
-    display: block;
-    color: rgba(252, 165, 165, 0.8);
-    font-size: 0.55rem;
-    line-height: 1.2;
-  }
-
-  .hero-pick {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 2px;
+    min-height: 42px;
+    border-radius: 11px;
+    background: var(--accent-gold);
+    color: #0b0d12;
+    font-size: 0.8rem;
+    font-weight: 800;
     text-decoration: none;
-    color: inherit;
-    font-size: 0.6rem;
-    width: 40px;
-    text-align: center;
-    position: relative;
-  }
-  .pick-portrait {
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
-    overflow: hidden;
-    border: 1.5px solid rgba(148, 163, 184, 0.25);
-  }
-  .pick-portrait img {
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
-    object-fit: cover;
-  }
-  .pick-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    max-width: 40px;
-    display: block;
-    color: rgba(203, 213, 225, 0.9);
-    font-size: 0.55rem;
-    line-height: 1.2;
   }
 
-  @media (max-width: 820px) {
-    .draft-grid {
-      grid-template-columns: 1fr;
-      gap: 12px;
+  @media (min-width: 1024px) {
+    .intel-page {
+      padding: 0 0 32px;
     }
-    .draft-col {
-      padding: 10px;
-      grid-column: 1 !important;
+    .sticky-dock {
+      top: 0;
+      margin: 0;
+      padding: 0 0 12px;
+      background: var(--bg-canvas);
     }
   }
-
-  .standings-card {
-    background: var(--surface, #1a1a2e);
-    border: 1px solid rgba(123, 220, 255, 0.14);
-    border-radius: 12px;
-    padding: 1.5rem;
-    margin-bottom: 0;
-  }
-
-  .standings-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 0.9rem;
-    margin-top: 0.75rem;
-  }
-
-  .standings-table th {
-    text-align: left;
-    padding: 0.5rem 0.75rem;
-    color: var(--muted, #aaa);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-    font-weight: 600;
-  }
-
-  .standings-table td {
-    padding: 0.5rem 0.75rem;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-  }
-
-  .standings-table .team-cell {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-  }
-
-  .standings-table .team-cell img {
-    width: 24px;
-    height: 24px;
-    object-fit: contain;
-  }
-
-  .standings-table .wins {
-    color: #4ade80;
-    font-weight: 700;
-  }
-
-  .standings-table .losses {
-    color: #f87171;
-  }
-
-  .standings-table .rank {
-    color: var(--muted, #aaa);
-    width: 2rem;
-  }
-
-  @media (max-width: 820px) {
-    .intel-header,
-    .schedule-card,
-    .week-block,
-    .empty-state {
-      padding: 8px;
-      border-radius: 10px;
-    }
-    .match-card {
-      padding: 6px;
-      border-radius: 8px;
-    }
-    .match-main {
-      gap: 5px;
-    }
-    .team-box {
-      padding: 3px 5px;
-      gap: 4px;
-      border-radius: 6px;
-    }
-    .team-box img {
-      width: 20px;
-      height: 20px;
-    }
-    .team-box span {
-      font-size: 0.68rem;
-    }
-    .score-box {
-      min-width: 36px;
-    }
-    .score-value {
-      font-size: 0.82rem;
-    }
-
-    .details-grid {
-      grid-template-columns: 1fr;
-    }
-  }
-
-  /* Enhancement 4: Team Filter */
-  .team-filter-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
-  .team-filter-label {
-    color: var(--muted);
-    font-size: 0.84rem;
-    font-weight: 600;
-  }
-
-  .team-filter-select {
-    background: rgba(9, 18, 34, 0.8);
-    border: 1px solid rgba(123, 220, 255, 0.28);
-    color: #d7ecff;
-    border-radius: 8px;
-    padding: 4px 10px;
-    font-size: 0.84rem;
-    cursor: pointer;
-  }
-
-  .h2h-card {
-    border: 1px solid rgba(123, 220, 255, 0.14);
-    border-radius: 10px;
-    background: rgba(9, 18, 34, 0.6);
-    padding: 10px;
-  }
-
-  .h2h-title {
-    font-size: 0.84rem;
-    font-weight: 700;
-    color: #9fe7ff;
-    margin-bottom: 6px;
-  }
-
 </style>

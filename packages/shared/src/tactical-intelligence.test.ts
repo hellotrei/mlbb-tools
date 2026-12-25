@@ -262,4 +262,35 @@ describe("tactical-intelligence", () => {
     assert.notEqual(brodyTip.id, miyaTip.id);
     assert.notEqual(natanTip.id, miyaTip.id);
   });
+
+  it("recommends accurate Battle Spells and respects Suppression vs Purify rule", () => {
+    const atlas: TacticalHeroInput = { mlid: 93, name: "Atlas", rolePrimary: "tank", lanes: ["roam"], specialities: ["Crowd Control"] };
+    const tigreal: TacticalHeroInput = { mlid: 6, name: "Tigreal", rolePrimary: "tank", lanes: ["roam"], specialities: ["Crowd Control"] };
+    const franco: TacticalHeroInput = { mlid: 10, name: "Franco", rolePrimary: "tank", lanes: ["roam"], specialities: ["Control"] };
+    const kaja: TacticalHeroInput = { mlid: 62, name: "Kaja", rolePrimary: "support", lanes: ["roam"], specialities: ["Control"] };
+    const moskov: TacticalHeroInput = { mlid: 31, name: "Moskov", rolePrimary: "marksman", lanes: ["gold"], specialities: ["Chase"] };
+    const claude: TacticalHeroInput = { mlid: 65, name: "Claude", rolePrimary: "marksman", lanes: ["gold"], specialities: ["Burst"] };
+    const yve: TacticalHeroInput = { mlid: 101, name: "Yve", rolePrimary: "mage", lanes: ["mid"], specialities: ["Poke"] };
+    const valir: TacticalHeroInput = { mlid: 57, name: "Valir", rolePrimary: "mage", lanes: ["mid"], specialities: ["Guard"] };
+
+    // Purifiable heavy CC -> Purify must be recommended
+    const ccPlan = analyzeMatchupItemCounters([atlas, tigreal]);
+    assert.ok(ccPlan.spellRecommendations.some((s) => s.id === "purify" && s.priority === "must"));
+    assert.equal(ccPlan.talentRecommendations.length, 2);
+
+    // Pure Suppression -> NEVER Purify, MUST recommend Flicker
+    const suppPlan = analyzeMatchupItemCounters([franco, kaja]);
+    assert.ok(!suppPlan.spellRecommendations.some((s) => s.id === "purify"));
+    const flicker = suppPlan.spellRecommendations.find((s) => s.id === "flicker");
+    assert.ok(flicker && flicker.priority === "must");
+    assert.match(flicker.reason.id, /Suppression/i);
+
+    // Heavy DPS -> Vengeance recommended
+    const dpsPlan = analyzeMatchupItemCounters([LAYLA, moskov, claude]);
+    assert.ok(dpsPlan.spellRecommendations.some((s) => s.id === "vengeance"));
+
+    // Zone / Slow -> Sprint recommended
+    const zonePlan = analyzeMatchupItemCounters([yve, valir]);
+    assert.ok(zonePlan.spellRecommendations.some((s) => s.id === "sprint"));
+  });
 });

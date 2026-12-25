@@ -931,7 +931,7 @@
                 {$t.phase2.gameLabel} {Math.min(currentGameNumber, Number($seriesDraft.format.slice(2)))} / {$seriesDraft.format.toUpperCase()}
               </h3>
               <span class="sc-score">
-                Ally <strong>{$seriesDraft.allyWins}</strong> – <strong>{$seriesDraft.enemyWins}</strong> Enemy
+                {$t.tactical.allyShort} <strong>{$seriesDraft.allyWins}</strong> – <strong>{$seriesDraft.enemyWins}</strong> {$t.tactical.enemyShort}
                 · {globalFearlessMap.size} {$t.phase2.lockedHeroes}
               </span>
             </div>
@@ -980,7 +980,7 @@
                           : $t.phase3.verdictEven}
                 <div class="sh-row">
                   <span class="sh-num">G{g.gameNumber}</span>
-                  <span class="sh-win" class:enemy={g.winner === "enemy"}>{g.winner === "ally" ? "WIN" : "LOSS"}</span>
+                  <span class="sh-win" class:enemy={g.winner === "enemy"}>{g.winner === "ally" ? $t.phase3.winShort : $t.phase3.lossShort}</span>
                   <div class="sh-avatars">
                     {#each g.allyMlids.slice(0, 5) as id (id)}
                       <HeroAvatar name={heroName(id)} imageKey={heroImage(id)} size={20} />
@@ -1761,11 +1761,6 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-
-  .star {
-    color: var(--accent-gold);
-    font-size: 0.78rem;
   }
 
   .rec-reason {

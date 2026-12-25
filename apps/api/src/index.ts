@@ -422,10 +422,16 @@ function registerTournamentRoutes(config: TournamentRouteRegistration) {
 
   app.get(`/draft/${slug}/hero/:mlid`, zValidator("param", tournamentHeroParamsSchema), async (c) => {
     const { mlid } = c.req.valid("param");
+    setPublicCache(c, 900, 1800);
+    const cacheKey = `hero:profile:${slug}:v2:${mlid}`;
+    const cached = await cacheGet(cacheKey);
+    if (cached) return c.json(cached as Record<string, unknown>);
+
     const profile = await getHeroProfile(mlid);
     if (!profile) {
       return c.json({ message: `${label} hero profile not found.` }, 404);
     }
+    await cacheSet(cacheKey, profile, 900);
     return c.json(profile);
   });
 
@@ -623,7 +629,7 @@ function registerTournamentRoutes(config: TournamentRouteRegistration) {
 
   app.post(`/draft/${slug}/matchup`, zValidator("json", draftMatchupBodySchema), async (c) => {
     const body = c.req.valid("json");
-    const cacheKey = `draft:${slug}:matchup:v3:${stableHash(JSON.stringify(body))}`;
+    const cacheKey = `draft:${slug}:matchup:v4:${stableHash(JSON.stringify(body))}`;
     const cached = await cacheGet(cacheKey);
     if (cached) return c.json(cached as Record<string, unknown>);
 

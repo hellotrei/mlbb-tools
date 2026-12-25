@@ -149,7 +149,11 @@ export const en: Dictionary = {
     tapItemHint: "Tap item for why",
     counterTipLabel: "Tip",
     laneMatchup: "Lane Counter",
-    compMatchup: "Team Counter"
+    compMatchup: "Team Counter",
+    topSynergies: "Top 3 Best Duos",
+    synergySub: "Best teammates",
+    synergyFallbackTag: "Ranked Data",
+    noSynergies: "No duo data available yet."
   },
   build: {
     title: "Recommended Build",
@@ -297,7 +301,12 @@ export const en: Dictionary = {
     priorityItemsTitle: "Priority Team Counter Items",
     counterFor: "Best vs",
     presenceShort: "Pick+Ban",
-    flexTag: "Flex"
+    flexTag: "Flex",
+    spellTitle: "Recommended Battle Spells",
+    talentTitle: "Suggested Emblem Talents",
+    spellMust: "Priority",
+    spellHigh: "Suggested",
+    spellSit: "Situational"
   },
   phase2: {
     banIntelPhase1: "Phase 1 Priority Bans",
@@ -380,6 +389,42 @@ export const en: Dictionary = {
     explainDraftDiff: "The winner held a clear advantage from the draft.",
     explainOutplay: "Behind in draft, but won through better in-game execution.",
     explainExecDiff: "Ahead in draft, but lost on in-game execution.",
-    explainEven: "Drafts were even — team execution decided the map."
+    explainEven: "Drafts were even — team execution decided the map.",
+    tempo: {
+      "Early Aggro": "Early Aggro",
+      "Mid Tempo": "Mid Tempo",
+      "Late Scaling": "Late Scaling",
+      "Balanced": "Balanced"
+    },
+    gameUnit: "games",
+    winShort: "WIN",
+    lossShort: "LOSS"
+  },
+  intel: {
+    backToTournaments: "Tournaments",
+    tabResults: "Schedule & Results",
+    tabStandings: "Standings",
+    matchesUnit: "matches",
+    mapsUnit: "maps",
+    allTeams: "All Teams",
+    filterTeam: "Filter Team",
+    h2hTitle: "Head-to-Head",
+    opponent: "Opponent",
+    team: "Team",
+    week: "Week",
+    day: "Day",
+    show: "Show",
+    hide: "Hide",
+    viewDraft: "View Draft",
+    matchDetail: "Match Details",
+    picks: "Picks",
+    bans: "Bans",
+    winner: "Winner",
+    blueSide: "Blue Side",
+    redSide: "Red Side",
+    simulateGame: "Simulate This Draft",
+    screenshots: "Match Screenshots",
+    emptyMatches: "No matches for this filter.",
+    emptyStandings: "Standings unavailable."
   }
 };
