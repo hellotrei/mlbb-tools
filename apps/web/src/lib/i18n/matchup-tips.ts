@@ -1,3 +1,4 @@
+import { getHeroMechanicCounterTip, type TacticalHeroInput } from "@mlbb/shared";
 import type { Locale } from "./index";
 
 export type KeyItemFallback = {
@@ -139,11 +140,38 @@ export function buildShortCounterTips(params: {
   counterRole: string;
   enemyName: string;
   enemyRole: string;
+  enemyHero?: TacticalHeroInput | null;
   sameLane: boolean;
   locale: Locale;
 }): string[] {
-  const { counterRole, enemyName, enemyRole, sameLane, locale } = params;
+  const { counterRole, enemyName, enemyRole, enemyHero, sameLane, locale } = params;
   const tips: string[] = [];
+
+  if (enemyHero) {
+    tips.push(getHeroMechanicCounterTip(enemyHero)[locale]);
+    if (locale === "id") {
+      if (sameLane) {
+        tips.push(`Menang trade lane langsung lawan ${enemyName} — tahan wave & paksa zoning early.`);
+      } else if (counterRole === "tank" || counterRole === "support") {
+        tips.push(`Simpan skill CC untuk mengunci ${enemyName} saat mencoba masuk teamfight.`);
+      } else if (counterRole === "assassin") {
+        tips.push(`Flank dari bush saat ${enemyName} sudah keluar skill escape.`);
+      } else {
+        tips.push(`Jaga jarak & aktifkan spike item sebelum fight objektif melawan ${enemyName}.`);
+      }
+    } else {
+      if (sameLane) {
+        tips.push(`Wins direct lane trades vs ${enemyName} — freeze wave and zone early.`);
+      } else if (counterRole === "tank" || counterRole === "support") {
+        tips.push(`Hold CC cooldowns to lock down ${enemyName} on engage.`);
+      } else if (counterRole === "assassin") {
+        tips.push(`Flank from vision once ${enemyName} burns mobility.`);
+      } else {
+        tips.push(`Space safely and hit core item spike before contesting objectives vs ${enemyName}.`);
+      }
+    }
+    return tips.slice(0, 2);
+  }
 
   if (locale === "id") {
     if (sameLane) {

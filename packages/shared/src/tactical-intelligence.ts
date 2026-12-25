@@ -1106,6 +1106,272 @@ export function getHeroSpecificItemCounters(hero: TacticalHeroInput): HeroItemCo
   });
 }
 
+// ── Hero-Mechanic-Specific Counter Tips (ID + EN) ───────────────────────────
+
+const HERO_SIGNATURE_COUNTER_TIPS: Record<string, LocalizedText> = {
+  gloo: {
+    id: "Jangan pukul Gloo saat ulti menempel teman—simpan skill AoE untuk langsung menghabisi saat dia split.",
+    en: "Stop hitting Gloo when attached to an ally—hold AoE skills to burst his split copies instantly."
+  },
+  natan: {
+    id: "Natan full Magic Damage—pakai Radiant Armor atau Athena's Shield, jangan beli Wind of Nature.",
+    en: "Natan deals full Magic Damage—build Radiant Armor or Athena's Shield, never Wind of Nature."
+  },
+  kimmy: {
+    id: "Kimmy menghasilkan Magic DPS beruntun—stack Radiant Armor sejak mid game, bukan Armor fisik.",
+    en: "Kimmy deals continuous Magic DPS—stack Radiant Armor early instead of physical armor."
+  },
+  fanny: {
+    id: "Invade Blue Buff sejak menit 1 dan simpan Hard CC untuk menghentikan kabelnya saat masuk.",
+    en: "Contest Blue Buff from minute 1 and hold Hard CC to interrupt her cables on entry."
+  },
+  wanwan: {
+    id: "Jangan beri weakness mark gratis di lane dan siapkan Winter Crown / Wind of Nature untuk membatalkan ultinya.",
+    en: "Protect your weakness marks in lane and hold Winter Crown / Wind of Nature to cancel her ultimate."
+  },
+  karrie: {
+    id: "Armor tipis mempan lawan True Damage Karrie—potong Attack Speed-nya dengan Dominance Ice & tambah HP.",
+    en: "Armor struggles vs Karrie's True Damage—slow her Attack Speed with Dominance Ice and stack HP."
+  },
+  lesley: {
+    id: "Hindari peek bush sendirian—True Damage crit Lesley tembus Armor, lawan dengan HP tebal & ambush cepat.",
+    en: "Avoid face-checking bushes—Lesley's True Damage crits bypass Armor; stack HP and flank her fast."
+  },
+  estes: {
+    id: "Pisahkan formasi tim dengan CC/knockback dan wajib selesai Anti-Heal sebelum fight Turtle 2 / Lord 1.",
+    en: "Split their grouped deathball with CC and finish Anti-Heal before contesting Turtle 2 / Lord 1."
+  },
+  floryn: {
+    id: "Waspadai heal global ultinya di duel 1v1—incar Floryn dulu dan bawa Anti-Heal sejak item ke-2.",
+    en: "Account for her global heal in close skirmishes—prioritize Anti-Heal by item 2 and dive her first."
+  },
+  alice: {
+    id: "Jangan keroyok Alice berdempetan saat ulti aktif—kite keluar area dan potong regen dengan Anti-Heal.",
+    en: "Do not clump inside Alice's ultimate—kite outside her drain zone and apply Anti-Heal early."
+  },
+  uranus: {
+    id: "Jangan buang ulti ke Uranus sebelum ada Anti-Heal—fokus potong wave atau tabrak backline timnya.",
+    en: "Do not dump cooldowns on Uranus without Anti-Heal—pressure side waves or dive his backline instead."
+  },
+  esmeralda: {
+    id: "Hindari spam hero shield tebal di depannya—bawa Anti-Heal & burst Magic/True Damage agar tidak snowball.",
+    en: "Avoid feeding her massive shields—counter with Anti-Heal and coordinated burst damage."
+  },
+  hayabusa: {
+    id: "Berdiri dekat minion/teman saat ulti agar tebasan terbagi, atau batalkan langsung dengan Winter Crown / WoN.",
+    en: "Group near minions or allies to split his Shadow Kill, or cancel it outright with Winter Crown / WoN."
+  },
+  ling: {
+    id: "Tekan Blue Buff Ling sejak early dan simpan CC instan untuk mengunci saat ia turun dari tembok.",
+    en: "Pressure Ling's Blue Buff early and save instant CC to lock him the moment he lands from a wall."
+  },
+  joy: {
+    id: "Simpan CC keras/suppress untuk memutus ritme dash Joy sebelum stack beat ultinya penuh.",
+    en: "Hold hard CC or suppress to break Joy's dash rhythm before she unlocks full ultimate beats."
+  },
+  eudora: {
+    id: "Jangan face-check bush sendirian—paksa tanker buka map dan beli Athena's Shield atau Tough Boots lebih awal.",
+    en: "Never face-check bushes alone—let your tank scout and grab Athena's Shield or Tough Boots early."
+  },
+  kadita: {
+    id: "Beri jarak dari bush sungai—dash keluar saat ombak masuk dan pakai Tough Boots untuk selamat dari ulti.",
+    en: "Respect river bushes—sidestep the wave engage and build Tough Boots or Athena's to survive her burst."
+  },
+  pharsa: {
+    id: "Pakai assassin/flanker untuk memutus ulti Pharsa dari belakang dan jangan berkumpul saat ia di udara.",
+    en: "Flank Pharsa to interrupt her feathered airstrike and never clump under her range."
+  },
+  "chang'e": {
+    id: "Potong shield & pakai Radiant Armor—tutup pergerakannya dengan flank cepat agar tidak bebas spam ulti.",
+    en: "Build Radiant Armor and jump her flanks to punish her channeling ultimate and steal buff control."
+  },
+  zhuxin: {
+    id: "Jangan berjalan dalam garis lurus & beli Tough Boots agar tidak mudah terangkat terus saat teamfight.",
+    en: "Avoid straight-line kiting and rush Tough Boots to cut down repeated lantern lifts in teamfights."
+  },
+  tigreal: {
+    id: "Sebar posisi di sekitar Lord & bawa Purify/Diggie—batalkan Implosion dengan CC saat ia sedang dash.",
+    en: "Spread out around Lord, bring Purify or knockback CC, and interrupt his Implosion dash."
+  },
+  atlas: {
+    id: "Jaga jarak aman saat Fatal Links aktif & siapkan Purify/Winter Crown agar tidak kena montase 3+ hero.",
+    en: "Spread apart when Fatal Links is up and keep Purify or Winter Crown ready to deny multi-man sets."
+  },
+  franco: {
+    id: "Gunakan minion sebagai tameng hook dan jangan paksa dive jika ulti suppress Franco belum terpakai.",
+    en: "Stay behind minion waves to block Iron Hook and avoid diving while his suppress ult is up."
+  },
+  khufra: {
+    id: "Hindari pakai skill dash saat bola Bouncing Ball Khufra aktif—tunggu habis baru masuk teamfight.",
+    en: "Hold your dashes while Bouncing Ball is active—wait it out before committing to fights."
+  },
+  "yu zhong": {
+    id: "Jaga jarak dari skill pasif Sha Residue agar tidak kena full stack regen, dan pakai Anti-Heal sejak mid.",
+    en: "Kite out before Sha Residue hits full stacks and complete Anti-Heal before mid-game river fights."
+  },
+  dyrroth: {
+    id: "Jangan duel 1v1 saat armor-shred Dyrroth masuk—mundur tunggu bar pasif turun lalu trade balik.",
+    en: "Never trade head-on after his armor shred hits—disengage briefly and fight with Antique Cuirass."
+  },
+  "x.borg": {
+    id: "Pecahkan Firaga Armor dari jarak jauh dulu—simpan burst untuk setelah armornya rontok.",
+    en: "Poke off his Firaga Armor from range first, then commit burst once he loses the shield bar."
+  },
+  alpha: {
+    id: "Hindari duel panjang berdempetan karena pasif Beta menghasilkan True Damage + regen deras.",
+    en: "Avoid standing in prolonged melee brawls—kite Beta's True Damage and rush Anti-Heal + HP."
+  },
+  aldous: {
+    id: "Tekan lane Aldous sejak early agar stack lambat, lalu batalkan ultinya dengan WoN / Winter Crown.",
+    en: "Zone Aldous from minions early to delay stacks and deny late lock-ons with WoN / Winter Crown."
+  },
+  claude: {
+    id: "Simpan CC instan untuk memutus Blazing Duet begitu Claude melompat masuk ke backline.",
+    en: "Save instant CC to interrupt Blazing Duet the moment Claude blinks into your backline."
+  },
+  brody: {
+    id: "Hindari terkena stack Abyss Mark lebih dari 2 di lane—pakai Antique Cuirass & jangan kalah tempo early.",
+    en: "Reset spacing before Brody stacks Abyss Marks—mitigate his poke with Antique Cuirass."
+  },
+  hirara: {
+    id: "Simpan Hard CC instan dan jaga posisi backline saat Hirara mengincar pick-off di early–mid game.",
+    en: "Hold instant Hard CC and guard your backline against Hirara's early–mid pick-off dives."
+  },
+  obsidia: {
+    id: "Tekan farm Gold Lane early dan potong Attack Speed dengan Dominance Ice / Blade Armor.",
+    en: "Deny early Gold Lane plates and punish her scaling DPS with Dominance Ice / Blade Armor."
+  },
+  marcel: {
+    id: "Sebar posisi di teamfight dan siapkan Tough Boots / Purify untuk memutus rantai kontrolnya.",
+    en: "Spread formations in teamfights and run Tough Boots / Purify to escape his control chain."
+  },
+  kalea: {
+    id: "Jangan menempel di tepi dinding/river dan prioritaskan Anti-Heal untuk memotong sustain tarungnya.",
+    en: "Watch river/wall angles against her engage and bring Anti-Heal to shut down her brawl sustain."
+  }
+};
+
+const RECIPE_COUNTER_TIPS: Record<CounterRecipeKey, LocalizedText> = {
+  magic_mm_dps: {
+    id: "Damage utamanya Magic DPS—pakai Radiant Armor atau Athena's Shield, bukan Wind of Nature.",
+    en: "Deals Magic DPS—counter with Radiant Armor or Athena's Shield, not Wind of Nature."
+  },
+  true_dmg_aspd: {
+    id: "Armor kurang efektif lawan True Damage—potong ASPD dengan Dominance Ice & tambah HP.",
+    en: "Armor struggles vs True Damage—cut Attack Speed with Dominance Ice and stack HP."
+  },
+  true_dmg_crit: {
+    id: "Tembakan crit True Damage menembus Armor—lawan dengan HP tebal dan flank cepat.",
+    en: "True Damage crits ignore Armor—answer with high HP and quick flanking pressure."
+  },
+  phys_mm_skill: {
+    id: "Andalkan Antique Cuirass & Wind of Nature untuk meredam burst skill fisiknya.",
+    en: "Use Antique Cuirass & Wind of Nature to blunt physical skill burst trades."
+  },
+  mm_ulti_immune: {
+    id: "Simpan Winter Crown / Wind of Nature tepat saat ulti aktif agar seluruh durasinya terbuang.",
+    en: "Hold Winter Crown / Wind of Nature for their ultimate to waste its entire duration."
+  },
+  mm_dhs_ulti: {
+    id: "Simpan CC instan untuk memutus ulti & perlambat DPS dengan Dominance Ice.",
+    en: "Save instant CC to interrupt the ultimate and slow DPS with Dominance Ice."
+  },
+  mm_crit_basic: {
+    id: "Tekan farm early di Gold Lane lalu redam Crit late game dengan Blade Armor & Dominance Ice.",
+    en: "Deny early Gold Lane farm and blunt late Crit DPS with Blade Armor & Dominance Ice."
+  },
+  mm_aspd_shield: {
+    id: "Potong Attack Speed & shield sekaligus dengan Dominance Ice sebelum teamfight mid–late.",
+    en: "Cut Attack Speed and shields together with Dominance Ice before mid–late fights."
+  },
+  mm_cc_trap: {
+    id: "Waspadai trap di bush dan pakai Tough Boots untuk memangkas durasi stun di lane.",
+    en: "Respect bush traps and buy Tough Boots to shorten lane stun duration."
+  },
+  mage_cc_burst: {
+    id: "Jangan face-check bush sendirian—pakai Athena's Shield & Tough Boots agar tidak mati 1 combo.",
+    en: "Never face-check bushes alone—run Athena's Shield & Tough Boots against 1-combo bursts."
+  },
+  mage_artillery_burst: {
+    id: "Flank dari belakang saat ia sedang cast jarak jauh dan siapkan Athena's Shield lebih awal.",
+    en: "Flank from behind while they channel at range and slot Athena's Shield early."
+  },
+  mage_dps_burn: {
+    id: "Pakai Radiant Armor untuk menahan Magic DPS beruntun dan jangan bertahan di dalam area skill.",
+    en: "Build Radiant Armor vs rapid Magic ticks and avoid standing in sustained AoE zones."
+  },
+  mage_cc_dps: {
+    id: "Beli Tough Boots agar tidak terkunci slow/CC terus, lalu tambah Radiant Armor di mid game.",
+    en: "Grab Tough Boots to cut persistent slow/CC chains, then add Radiant Armor mid game."
+  },
+  magic_sustain: {
+    id: "Wajib bawa Anti-Heal sejak mid game dan pakai Radiant Armor untuk menang fight panjang.",
+    en: "Rush Anti-Heal by mid game and layer Radiant Armor to win extended fights."
+  },
+  magic_assassin_burst: {
+    id: "Buka Athena's Shield atau Winter Crown untuk gagalkan 1-combo reset Magic-nya.",
+    en: "Pick up Athena's Shield or Winter Crown to deny instant Magic burst resets."
+  },
+  magic_assassin_multi: {
+    id: "Stack Radiant Armor dan freeze tepat sebelum ledakan ulti dengan Winter Crown.",
+    en: "Stack Radiant Armor and freeze right before ultimate detonation with Winter Crown."
+  },
+  phys_assassin_lock: {
+    id: "Siapkan Wind of Nature / Winter Crown untuk membatalkan ulti target-lock fisiknya.",
+    en: "Keep Wind of Nature / Winter Crown ready to cancel target-lock physical ultimates."
+  },
+  phys_assassin_skill: {
+    id: "Redam spam skill dive dengan Antique Cuirass dan simpan Hard CC saat dia masuk backline.",
+    en: "Blunt dive combos with Antique Cuirass and hold Hard CC when they enter the backline."
+  },
+  true_dmg_sustain: {
+    id: "Lawan True Damage + regen dengan Guardian Helmet & Anti-Heal—hindari duel jarak dekat lama.",
+    en: "Counter True Damage + sustain with Guardian Helmet & Anti-Heal; avoid long melee trades."
+  },
+  fighter_sustain: {
+    id: "Prioritaskan Anti-Heal (Dominance Ice / Sea Halberd / Glowing Wand) sebelum war objektif.",
+    en: "Prioritize Anti-Heal (Dominance Ice / Sea Halberd / Glowing Wand) before objective fights."
+  },
+  fighter_armor_shred: {
+    id: "Kurangi Physical Attack-nya langsung dengan Antique Cuirass—jangan duel saat armor shred aktif.",
+    en: "Cut their Physical Attack directly with Antique Cuirass; disengage during armor shred."
+  },
+  fighter_aspd: {
+    id: "Perlambat Attack Speed & lifesteal duel dengan Dominance Ice + Blade Armor.",
+    en: "Shut down Attack Speed & duel lifesteal with Dominance Ice + Blade Armor."
+  },
+  fighter_magic_cc: {
+    id: "Gunakan Tough Boots & Radiant Armor agar cepat keluar dari knock-up/lock Magic-nya.",
+    en: "Use Tough Boots & Radiant Armor to escape Magic knock-up combos safely."
+  },
+  fighter_combo: {
+    id: "Pakai Antique Cuirass & Tough Boots supaya tidak langsung tumbang dalam satu combo skill.",
+    en: "Build Antique Cuirass & Tough Boots so one skill rotation cannot burst you down."
+  },
+  healer_support: {
+    id: "Wajib selesai Anti-Heal di slot ke-2 dan incar support-nya lebih dulu di teamfight.",
+    en: "Finish Anti-Heal by item 2 and focus down the healer before enemy frontliners."
+  },
+  tank_magic_regen: {
+    id: "Bakar HP & regen Magic-nya dengan Glowing Wand, lalu tambah Radiant Armor di mid game.",
+    en: "Burn their HP and Magic sustain with Glowing Wand, paired with Radiant Armor mid game."
+  },
+  tank_hp_wall: {
+    id: "Gunakan %HP shred (Demon Hunter Sword / Wishing Lantern) agar frontliner tebal cepat tumbang.",
+    en: "Use %HP shred (Demon Hunter Sword / Wishing Lantern) to melt high-HP frontliners fast."
+  },
+  tank_cc_engage: {
+    id: "Sebar posisi saat objektif dan siapkan Tough Boots / Purify untuk memutus montase CC.",
+    en: "Spread out around objectives and take Tough Boots / Purify to break engage CC chains."
+  }
+};
+
+export function getHeroMechanicCounterTip(hero: TacticalHeroInput): LocalizedText {
+  const signature = HERO_SIGNATURE_COUNTER_TIPS[normName(hero.name)];
+  if (signature) return signature;
+  return RECIPE_COUNTER_TIPS[resolveHeroCounterRecipeKey(hero)];
+}
+
 function clamp(v: number, min: number, max: number): number {
   if (!Number.isFinite(v)) return min;
   return Math.max(min, Math.min(max, v));

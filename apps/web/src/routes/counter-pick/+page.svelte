@@ -3,7 +3,7 @@
   import { page } from "$app/stores";
   import { onMount } from "svelte";
   import { BadgeTier, HeroAvatar, Skeleton } from "@mlbb/ui";
-  import { analyzeMatchupItemCounters, type HeroBuildsPayload } from "@mlbb/shared";
+  import { analyzeMatchupItemCounters, getHeroSpecificItemCounters, type HeroBuildsPayload } from "@mlbb/shared";
   import { apiUrl } from "$lib/api";
   import { locale, t } from "$lib/i18n";
   import { buildShortCounterTips, fallbackCounterItems, normalizeRateToPercent } from "$lib/i18n/matchup-tips";
@@ -291,6 +291,7 @@
               counterRole: hero.rolePrimary,
               enemyName: primaryEnemy?.name ?? "enemy",
               enemyRole: primaryEnemy?.rolePrimary ?? "",
+              enemyHero: primaryEnemy,
               sameLane,
               locale: $locale
             })
@@ -488,7 +489,7 @@
           {@const primaryEnemy = rec.matchups[0]?.enemy ?? selectedEnemies[0]}
           {@const voteKey = `${primaryEnemy?.mlid ?? 0}:${rec.mlid}`}
           {@const fetchedItems = buildItemsByMlid[rec.mlid] ?? []}
-          {@const fallbackItems = fallbackCounterItems(primaryEnemy?.rolePrimary ?? "")}
+          {@const heroCounterItems = primaryEnemy ? getHeroSpecificItemCounters(primaryEnemy) : fallbackCounterItems(primaryEnemy?.rolePrimary ?? "")}
 
           <article class="hard-card" class:first={idx === 0}>
             <div class="hard-head">
@@ -525,7 +526,7 @@
             </div>
 
             <div class="items-row">
-              <span class="items-lbl">{$t.counter.keyItems}</span>
+              <span class="items-lbl">{fetchedItems.length > 0 ? $t.counter.coreBuildLabel : $t.counter.keyItems}</span>
               <div class="items-chips">
                 {#if fetchedItems.length > 0}
                   {#each fetchedItems as it}
@@ -537,7 +538,7 @@
                     </span>
                   {/each}
                 {:else}
-                  {#each fallbackItems as fi}
+                  {#each heroCounterItems as fi}
                     <span class="it-chip">
                       {#if fi.imageUrl}
                         <img src={fi.imageUrl} alt={fi.name} width="18" height="18" referrerpolicy="no-referrer" loading="lazy" />

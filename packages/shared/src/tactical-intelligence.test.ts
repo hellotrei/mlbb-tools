@@ -4,6 +4,7 @@ import {
   analyzeMatchupItemCounters,
   analyzeTeamDraftIntelligence,
   buildFullDraftTacticalBrief,
+  getHeroMechanicCounterTip,
   getHeroSpecificItemCounters,
   type TacticalHeroInput
 } from "./tactical-intelligence.js";
@@ -213,5 +214,52 @@ describe("tactical-intelligence", () => {
       getHeroSpecificItemCounters(FANNY).map((i) => i.id),
       ["antique_cuirass", "wind_of_nature", "immortality"]
     );
+  });
+
+  it("returns distinct hero-mechanic counter tips for signature and recipe-mapped heroes", () => {
+    const natan: TacticalHeroInput = {
+      mlid: 107,
+      name: "Natan",
+      rolePrimary: "marksman",
+      lanes: ["gold"],
+      specialities: ["Burst", "Magic Damage"]
+    };
+    const brody: TacticalHeroInput = {
+      mlid: 100,
+      name: "Brody",
+      rolePrimary: "marksman",
+      lanes: ["gold"],
+      specialities: ["Burst", "Finisher"]
+    };
+    const miya: TacticalHeroInput = {
+      mlid: 1,
+      name: "Miya",
+      rolePrimary: "marksman",
+      lanes: ["gold"],
+      specialities: ["Finisher", "Damage"]
+    };
+    const change: TacticalHeroInput = {
+      mlid: 61,
+      name: "Chang'e",
+      rolePrimary: "mage",
+      lanes: ["mid"],
+      specialities: ["Poke", "Burst"]
+    };
+
+    const glooTip = getHeroMechanicCounterTip(GLOO);
+    const natanTip = getHeroMechanicCounterTip(natan);
+    const fannyTip = getHeroMechanicCounterTip(FANNY);
+    const brodyTip = getHeroMechanicCounterTip(brody);
+    const miyaTip = getHeroMechanicCounterTip(miya);
+    const changeTip = getHeroMechanicCounterTip(change);
+
+    assert.match(glooTip.id, /split|AoE/i);
+    assert.match(natanTip.id, /Magic|Wind of Nature/i);
+    assert.match(fannyTip.id, /Blue Buff|kabel/i);
+    assert.ok(brodyTip.id.length > 15 && brodyTip.en.length > 15);
+    assert.ok(miyaTip.id.length > 15 && miyaTip.en.length > 15);
+    assert.ok(changeTip.id.length > 15 && changeTip.en.length > 15);
+    assert.notEqual(brodyTip.id, miyaTip.id);
+    assert.notEqual(natanTip.id, miyaTip.id);
   });
 });

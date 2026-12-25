@@ -145,6 +145,7 @@ export const en: Dictionary = {
     noCounters: "Counter data is unavailable for this engine.",
     openFullCounterLab: "Open Full Counter Lab",
     keyItems: "Top 3 Item Counter",
+    tapItemHint: "Tap item for why",
     counterTipLabel: "Tip",
     laneMatchup: "Lane Counter",
     compMatchup: "Team Counter"
@@ -174,6 +175,7 @@ export const en: Dictionary = {
     moreCountersTitle: "Alternative Counters",
     scoreLabel: "Counter Score",
     keyItems: "Top 3 Item Counter",
+    coreBuildLabel: "Core Build",
     tipsTitle: "Matchup Tips",
     sortBest: "Score",
     sortTier: "Tier",

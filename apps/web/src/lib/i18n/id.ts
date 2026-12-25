@@ -145,6 +145,7 @@ export const id: Dictionary = {
     noCounters: "Data counter belum tersedia untuk engine ini.",
     openFullCounterLab: "Buka Counter Lab Penuh",
     keyItems: "Top 3 Item Counter",
+    tapItemHint: "Tap item untuk info",
     counterTipLabel: "Tips",
     laneMatchup: "Counter Lane",
     compMatchup: "Counter Tim"
@@ -174,6 +175,7 @@ export const id: Dictionary = {
     moreCountersTitle: "Counter Alternatif",
     scoreLabel: "Skor Counter",
     keyItems: "Top 3 Item Counter",
+    coreBuildLabel: "Core Build",
     tipsTitle: "Tips Lawan",
     sortBest: "Skor",
     sortTier: "Tier",

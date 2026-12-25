@@ -61,6 +61,8 @@
   let countersLoading = false;
   let feedbackVotes: Record<string, "up" | "down"> = {};
   let failedItemIcons: Record<string, boolean> = {};
+  let selectedItemId: string | null = null;
+  let lastSheetMlid: number | null = null;
   let touchStartX = 0;
   let touchStartY = 0;
   let touchStartScrollTop = 0;
@@ -72,7 +74,12 @@
 
   $: heroByMlid = new Map(heroes.map((h) => [h.mlid, h]));
   $: activeHero = $heroSheet.mlid ? heroByMlid.get($heroSheet.mlid) ?? null : null;
+  $: if ($heroSheet.mlid !== lastSheetMlid) {
+    lastSheetMlid = $heroSheet.mlid;
+    selectedItemId = null;
+  }
   $: smartCounterItems = activeHero ? getHeroSpecificItemCounters(activeHero) : [];
+  $: selectedItem = smartCounterItems.find((i) => i.id === selectedItemId) ?? null;
   $: trend = $heroSheet.mlid ? $moverByMlid.get($heroSheet.mlid) ?? null : null;
   $: insight = currentStats
     ? getHeroInsight({
@@ -176,6 +183,7 @@
             counterRole: h.rolePrimary,
             enemyName: targetHero?.name ?? "lawan",
             enemyRole: targetHero?.rolePrimary ?? "",
+            enemyHero: targetHero,
             sameLane,
             locale: currentLocale
           })
@@ -496,10 +504,20 @@
             {/if}
 
             <div class="item-strip">
-              <div class="pane-label">{$t.sheet.keyItems}</div>
+              <div class="item-strip-head">
+                <div class="pane-label">{$t.sheet.keyItems}</div>
+                <span class="tap-hint">{$t.sheet.tapItemHint}</span>
+              </div>
               <div class="item-counter-grid">
                 {#each smartCounterItems as item (item.id)}
-                  <div class="item-counter-card" title={item.reason[$locale]}>
+                  <button
+                    type="button"
+                    class="item-counter-card"
+                    class:selected={selectedItemId === item.id}
+                    aria-pressed={selectedItemId === item.id}
+                    title={item.reason[$locale]}
+                    on:click={() => { selectedItemId = selectedItemId === item.id ? null : item.id; }}
+                  >
                     <div class="item-icon-frame">
                       {#if item.imageUrl && !failedItemIcons[item.id]}
                         <img
@@ -516,9 +534,20 @@
                     </div>
                     <span class="item-card-name">{item.name}</span>
                     <span class="item-card-tag">{item.tag[$locale]}</span>
-                  </div>
+                  </button>
                 {/each}
               </div>
+
+              {#if selectedItem}
+                <div class="item-explain-box" role="region" aria-label={selectedItem.name}>
+                  <div class="ie-top">
+                    <strong>{selectedItem.name}</strong>
+                    <span class="ie-role">{selectedItem.roleLabel[$locale]}</span>
+                    <span class="ie-price">{selectedItem.price}g</span>
+                  </div>
+                  <p>{selectedItem.reason[$locale]}</p>
+                </div>
+              {/if}
             </div>
 
             <a
@@ -959,6 +988,20 @@
     margin-top: 2px;
   }
 
+  .item-strip-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .tap-hint {
+    font-size: 0.62rem;
+    font-weight: 700;
+    color: var(--accent-gold);
+    opacity: 0.9;
+  }
+
   .item-counter-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -970,12 +1013,72 @@
     flex-direction: column;
     align-items: center;
     gap: 5px;
+    width: 100%;
     padding: 9px 6px 8px;
     border-radius: 12px;
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
+    color: inherit;
+    font: inherit;
     text-align: center;
     min-width: 0;
+    cursor: pointer;
+    transition: border-color 140ms ease, background-color 140ms ease, transform 110ms ease;
+  }
+
+  .item-counter-card:active {
+    transform: scale(0.97);
+  }
+
+  .item-counter-card.selected {
+    border-color: var(--border-active);
+    background: rgba(245, 184, 65, 0.09);
+  }
+
+  .item-explain-box {
+    display: grid;
+    gap: 4px;
+    padding: 9px 11px;
+    border-radius: 11px;
+    background: rgba(245, 184, 65, 0.07);
+    border: 1px solid rgba(245, 184, 65, 0.28);
+  }
+
+  .ie-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .ie-top strong {
+    font-size: 0.78rem;
+    font-weight: 800;
+    color: var(--text-primary);
+  }
+
+  .ie-role {
+    font-size: 0.6rem;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+  }
+
+  .ie-price {
+    margin-left: auto;
+    font-family: var(--font-display);
+    font-size: 0.7rem;
+    font-weight: 800;
+    color: var(--accent-gold);
+  }
+
+  .item-explain-box p {
+    font-size: 0.73rem;
+    line-height: 1.38;
+    color: var(--text-secondary);
   }
 
   .item-icon-frame {
