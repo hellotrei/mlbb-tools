@@ -229,6 +229,29 @@ export async function fetchMetaCompositions(
   }
 }
 
+export async function fetchCounterCompositions(
+  engine: string,
+  enemyMlids: number[],
+  limit = 3,
+  signal?: AbortSignal
+): Promise<import("@mlbb/shared").CounterCompositionsResponse | null> {
+  if (enemyMlids.length < 5) return null;
+  const config = tournamentEngineConfig(engine);
+  const slug = config?.pathSlug ?? "community";
+  try {
+    const res = await fetch(
+      apiUrl(
+        `/draft/counter-compositions?engine=${encodeURIComponent(slug)}&enemies=${enemyMlids.slice(0, 5).join(",")}&limit=${limit}`
+      ),
+      { signal }
+    );
+    if (!res.ok) return null;
+    return (await res.json()) as import("@mlbb/shared").CounterCompositionsResponse;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchMetaMovers(signal?: AbortSignal): Promise<{
   timeframe: string;
   rankScope: string;

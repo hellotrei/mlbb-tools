@@ -186,8 +186,17 @@ export const id: Dictionary = {
     sortTier: "Tier",
     statsBuildBtn: "Stat & Build",
     pickerTitle: "Pilih Hero Musuh",
-    emptyFiltered: "Tidak ada counter sesuai filter lane/pool.",
-    noCountersError: "Gagal menganalisis counter."
+    emptyFiltered: "Tidak ada counter sesuai filter lane.",
+    noCountersError: "Gagal menganalisis counter.",
+    counterDraftTitle: "Draft 5 Hero Counter Terkuat",
+    counterDraftSub: "Pilih gaya main paling cocok untuk mengalahkan komposisi lawan.",
+    vsMetaRankBadge: "Lawan #{rank} Draft Meta",
+    winOddsLabel: "Peluang Menang",
+    counterPowerLabel: "Counter",
+    laneMatchupsTitle: "Matchup & Item Inti per Lane",
+    countersTarget: "Counter",
+    viewBuildBtn: "Build",
+    optionPrefix: "Opsi"
   },
   draft: {
     tabSimulator: "5v5 Simulator",

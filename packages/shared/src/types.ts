@@ -132,6 +132,47 @@ export interface MetaCompositionsResponse {
   items: MetaCompositionItem[];
 }
 
+export type CounterCompositionStrategyKey =
+  | "best_counter"
+  | "early_snowball"
+  | "teamfight_5v5"
+  | "pick_off"
+  | "sustain_obj"
+  | "siege_poke";
+
+export interface CounterCompositionLaneSlot extends MetaCompositionHeroSlot {
+  counterScore: number;
+  primaryTargetMlid: number;
+  primaryTargetName: string;
+  primaryTargetScore: number;
+  sameLaneCounter: boolean;
+  coreItems: Array<{ name: string; imageUrl: string }>;
+}
+
+export interface CounterCompositionOption {
+  rank: number;
+  id: string;
+  strategyKey: CounterCompositionStrategyKey;
+  playStyle: MetaCompPlayStyle;
+  draftWinProb: number;
+  counterScore: number;
+  synergyScore: number;
+  damageSplit: {
+    physical: number;
+    magic: number;
+    mixed: number;
+  };
+  lanes: Record<Lane, CounterCompositionLaneSlot>;
+  heroMlids: number[];
+}
+
+export interface CounterCompositionsResponse {
+  engine: string;
+  enemyMlids: number[];
+  generatedAt: string;
+  options: CounterCompositionOption[];
+}
+
 export type DraftBanIntelCategory = "protect_ally" | "break_combo" | "lane_denial" | "meta_threat";
 
 export interface DraftBanIntelTarget {

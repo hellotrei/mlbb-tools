@@ -52,6 +52,7 @@ import {
 import { cacheGet, cacheDel, cachePing, cacheSet, closeCache } from "./lib/cache";
 import { invalidateConsensusPriorCache, loadConsensusPrior } from "./lib/consensus-prior";
 import { getTopMetaCompositions } from "./lib/meta-compositions";
+import { getTopCounterCompositions } from "./lib/counter-compositions";
 import { getMetaDivergenceRadar } from "./lib/meta-divergence";
 import { stableHash } from "./lib/hash";
 import { analyzeMplIdS18Draft, getMplIdS18HeroCounters, getMplIdS18HeroList, getMplIdS18HeroProfile, getMplIdS18PostmatchIntelligence, getMplIdS18Status, getMplIdS18TeamScouting, matchupMplIdS18Draft } from "./lib/mpl-id-s18-engine";
@@ -14951,6 +14952,29 @@ app.get("/draft/meta-compositions", async (c) => {
   const rawLimit = Number(c.req.query("limit") ?? 5);
   const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(10, Math.floor(rawLimit))) : 5;
   const payload = await getTopMetaCompositions(engine, limit);
+  c.header("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
+  return c.json(payload);
+});
+
+app.get("/draft/counter-compositions", async (c) => {
+  const rawEngine = (c.req.query("engine") ?? "community").trim().toLowerCase().replace(/_/g, "-");
+  const allowed = new Set(["community", "mct-2026", "mpl-id-s18", "mpl-ph-s18"]);
+  const engine = allowed.has(rawEngine) ? rawEngine : "community";
+  const rawEnemies = c.req.query("enemies") ?? "";
+  const enemyMlids = Array.from(
+    new Set(
+      rawEnemies
+        .split(",")
+        .map((s) => Number(s.trim()))
+        .filter((id) => Number.isInteger(id) && id > 0)
+    )
+  ).slice(0, 5);
+  if (enemyMlids.length < 5) {
+    return c.json({ message: "Provide 5 unique enemy hero mlids in ?enemies=..." }, 400);
+  }
+  const rawLimit = Number(c.req.query("limit") ?? 3);
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(3, Math.floor(rawLimit))) : 3;
+  const payload = await getTopCounterCompositions(engine, enemyMlids, limit);
   c.header("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
   return c.json(payload);
 });

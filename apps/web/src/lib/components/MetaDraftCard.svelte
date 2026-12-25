@@ -26,7 +26,7 @@
   })();
 
   $: draftHref = `/draft-master?eng=${encodeURIComponent(engSlug)}&side=first&a=${comp.heroMlids.join(",")}`;
-  $: counterHref = `/counter-pick?hero=${comp.heroMlids.join(",")}`;
+  $: counterHref = `/counter-pick?hero=${comp.heroMlids.join(",")}&mode=counter-draft&rank=${comp.rank}&eng=${encodeURIComponent(engSlug)}`;
   $: styleLabel = $t.playStyles[comp.playStyle] ?? comp.playStyle;
 
   $: playTone =

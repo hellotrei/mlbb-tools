@@ -186,8 +186,17 @@ export const en: Dictionary = {
     sortTier: "Tier",
     statsBuildBtn: "Stats & Build",
     pickerTitle: "Select Enemy Hero",
-    emptyFiltered: "No counters match this lane/pool filter.",
-    noCountersError: "Could not analyze counters."
+    emptyFiltered: "No counters match this lane filter.",
+    noCountersError: "Could not analyze counters.",
+    counterDraftTitle: "Best 5-Hero Counter Drafts",
+    counterDraftSub: "Pick the playstyle that best shuts down the enemy lineup.",
+    vsMetaRankBadge: "Vs #{rank} Meta Draft",
+    winOddsLabel: "Win Odds",
+    counterPowerLabel: "Counter",
+    laneMatchupsTitle: "Lane Matchups & Core Items",
+    countersTarget: "Counters",
+    viewBuildBtn: "Build",
+    optionPrefix: "Option"
   },
   draft: {
     tabSimulator: "5v5 Simulator",

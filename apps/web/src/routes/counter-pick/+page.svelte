@@ -3,19 +3,31 @@
   import { page } from "$app/stores";
   import { onMount } from "svelte";
   import { BadgeTier, HeroAvatar, Skeleton } from "@mlbb/ui";
-  import { analyzeMatchupItemCounters, getHeroSpecificItemCounters, type HeroBuildsPayload } from "@mlbb/shared";
+  import {
+    analyzeMatchupItemCounters,
+    analyzeTeamDraftIntelligence,
+    getHeroSpecificItemCounters,
+    type CounterCompositionOption,
+    type HeroBuildsPayload
+  } from "@mlbb/shared";
   import { apiUrl } from "$lib/api";
   import { locale, t } from "$lib/i18n";
   import { buildShortCounterTips, fallbackCounterItems, normalizeRateToPercent } from "$lib/i18n/matchup-tips";
-  import { comfortPool, getLanePoolSet, getSquadBadgeForHero, squadPool } from "$lib/comfort-pool";
   import { engine, type RecommendationEngine } from "$lib/stores/engine";
   import { openHeroSheet } from "$lib/stores/hero-sheet";
-  import { fetchStatsData, fetchTierData, tournamentEngineConfig } from "$lib/tournament-engines";
+  import {
+    fetchCounterCompositions,
+    fetchStatsData,
+    fetchTierData,
+    isTournamentEngine,
+    tournamentEngineConfig
+  } from "$lib/tournament-engines";
   import { getCachedHeroBuild, setCachedHeroBuild } from "$lib/components/HeroBuildPanel.svelte";
   import { scrollLock } from "$lib/scroll-lock";
+  import CounterDraftPanel from "$lib/components/CounterDraftPanel.svelte";
+  import DraftTacticalPanel from "$lib/components/DraftTacticalPanel.svelte";
   import LaneFilterBar from "$lib/components/LaneFilterBar.svelte";
   import MatchupItemCounterPanel from "$lib/components/MatchupItemCounterPanel.svelte";
-  import SquadPoolSheet from "$lib/components/SquadPoolSheet.svelte";
 
   type Hero = {
     mlid: number;
@@ -48,23 +60,23 @@
 
   export let data: { heroes: Hero[] };
 
-  const TIER_RANK: Record<string, number> = { SS: 6, S: 5, A: 4, B: 3, C: 2, D: 1 };
   const TIER_WEIGHTS: Record<string, number> = { SS: 1.0, S: 0.83, A: 0.5, B: 0.17, C: 0, D: 0 };
   const heroMap = new Map(data.heroes.map((h) => [h.mlid, h]));
 
   let selectedEnemyMlids: number[] = [];
   let searchQuery = "";
   let pickerSheetOpen = false;
-  let squadSheetOpen = false;
   let pickerLane = "";
   let pickerSearch = "";
 
   let resultLane = "";
-  let comfortOnly = false;
-  let sortMode: "score" | "tier" = "score";
   let loading = false;
   let errorMsg = "";
   let recommendations: Recommendation[] = [];
+  let counterComps: CounterCompositionOption[] = [];
+  let selectedCompIdx = 0;
+  let counterDraftModeRequested = false;
+  let counterDraftRank: number | null = null;
   let popularHeroes: Hero[] = [];
   let buildItemsByMlid: Record<number, Array<{ name: string; imageUrl: string }>> = {};
 
@@ -91,28 +103,42 @@
     return true;
   });
 
+  $: isCounterDraftMode = counterDraftModeRequested && selectedEnemyMlids.length === 5;
+  $: activeCounterComp =
+    isCounterDraftMode && counterComps.length > 0
+      ? counterComps[Math.min(selectedCompIdx, counterComps.length - 1)] ?? null
+      : null;
+  $: activeCounterHeroObjs = activeCounterComp
+    ? activeCounterComp.heroMlids
+        .map((id) => heroMap.get(id))
+        .filter((h): h is Hero => Boolean(h))
+    : [];
+
   $: visibleCounters = (() => {
-    let list = recommendations;
-    if (resultLane) list = list.filter((r) => r.hero.lanes?.includes(resultLane));
-    if (comfortOnly) {
-      const laneSet = getLanePoolSet(resultLane, $squadPool);
-      list = list.filter((r) => laneSet.has(r.mlid));
-    }
-    if (sortMode === "tier") {
-      return [...list].sort((a, b) => {
-        const diff = (TIER_RANK[b.tier ?? ""] ?? 0) - (TIER_RANK[a.tier ?? ""] ?? 0);
-        return diff !== 0 ? diff : b.displayScore - a.displayScore;
-      });
-    }
-    return list;
+    if (!resultLane) return recommendations;
+    return recommendations.filter((r) => r.hero.lanes?.includes(resultLane));
   })();
 
   $: top3 = visibleCounters.slice(0, 3);
-  $: rest = visibleCounters.slice(3, 18);
+  $: rest = isCounterDraftMode ? visibleCounters.slice(0, 15) : visibleCounters.slice(3, 18);
 
   $: heroParam = $page.url.searchParams.get("hero") ?? "";
-  $: if (browser && heroParam && heroParam !== appliedHeroParam) {
-    appliedHeroParam = heroParam;
+  $: modeParam = $page.url.searchParams.get("mode") ?? "";
+  $: rankParam = $page.url.searchParams.get("rank") ?? "";
+  $: engParam = $page.url.searchParams.get("eng") ?? "";
+  $: urlKey = `${heroParam}|${modeParam}|${rankParam}|${engParam}`;
+  $: if (browser && heroParam && urlKey !== appliedHeroParam) {
+    appliedHeroParam = urlKey;
+    const normalizedEng = engParam.trim().replace(/-/g, "_");
+    if (normalizedEng && isTournamentEngine(normalizedEng) && normalizedEng !== $engine) {
+      engine.set(normalizedEng);
+      lastEngine = normalizedEng;
+    }
+    counterDraftModeRequested = modeParam === "counter-draft";
+    const parsedRank = Number(rankParam);
+    counterDraftRank = Number.isInteger(parsedRank) && parsedRank > 0 ? parsedRank : null;
+    selectedCompIdx = 0;
+
     const ids = Array.from(
       new Set(
         heroParam
@@ -164,6 +190,8 @@
     if (selectedEnemyMlids.length === 0) {
       analyzeController?.abort();
       recommendations = [];
+      counterComps = [];
+      selectedCompIdx = 0;
       errorMsg = "";
       loading = false;
       return;
@@ -217,8 +245,12 @@
     }
 
     try {
-      const [tierRes, counterResults] = await Promise.all([
+      const shouldFetchCounterDraft = counterDraftModeRequested && selectedEnemyMlids.length === 5;
+      const [tierRes, counterCompRes, counterResults] = await Promise.all([
         fetchTierData(eng, controller.signal),
+        shouldFetchCounterDraft
+          ? fetchCounterCompositions(eng, selectedEnemyMlids, 3, controller.signal)
+          : Promise.resolve(null),
         Promise.all(
           selectedEnemyMlids.map((id) =>
             fetch(apiUrl(`${config.counterBasePath}/${id}`), { signal: controller.signal }).then((r) =>
@@ -236,6 +268,9 @@
         )
       ]);
       if (controller.signal.aborted) return;
+
+      counterComps = shouldFetchCounterDraft ? counterCompRes?.options ?? [] : [];
+      if (selectedCompIdx >= counterComps.length) selectedCompIdx = 0;
 
       const tierMap = new Map<number, string>();
       for (const item of tierRes?.items ?? []) {
@@ -335,14 +370,21 @@
 
   function removeEnemy(mlid: number) {
     selectedEnemyMlids = selectedEnemyMlids.filter((id) => id !== mlid);
+    if (selectedEnemyMlids.length < 5) {
+      counterComps = [];
+      selectedCompIdx = 0;
+    }
     scheduleAnalyze(60);
   }
 
   function clearAll() {
     selectedEnemyMlids = [];
     recommendations = [];
+    counterComps = [];
+    selectedCompIdx = 0;
+    counterDraftModeRequested = false;
+    counterDraftRank = null;
     resultLane = "";
-    comfortOnly = false;
     errorMsg = "";
     if (browser) window.history.replaceState(null, "", "/counter-pick");
   }
@@ -411,31 +453,13 @@
         {/each}
       </div>
 
-      <div class="filter-bar">
-        <div class="lane-inline">
-          <LaneFilterBar selected={resultLane} onSelect={(lane) => (resultLane = lane)} />
+      {#if !isCounterDraftMode}
+        <div class="filter-bar">
+          <div class="lane-inline">
+            <LaneFilterBar selected={resultLane} onSelect={(lane) => (resultLane = lane)} />
+          </div>
         </div>
-        <div class="filter-right">
-          <button
-            type="button"
-            class="pill-toggle"
-            class:active={comfortOnly}
-            on:click={() => (comfortOnly = !comfortOnly)}
-          >{$t.phase2.squadFilter}</button>
-          <button
-            type="button"
-            class="pill-toggle"
-            on:click={() => (squadSheetOpen = true)}
-          >{$t.phase2.squadPoolBtn}</button>
-          <button
-            type="button"
-            class="pill-toggle"
-            on:click={() => (sortMode = sortMode === "score" ? "tier" : "score")}
-          >
-            {sortMode === "score" ? $t.counter.sortBest : $t.counter.sortTier}
-          </button>
-        </div>
-      </div>
+      {/if}
     {/if}
   </div>
 
@@ -465,10 +489,63 @@
       <Skeleton height="156px" />
       <Skeleton height="156px" />
     </div>
+  {:else if isCounterDraftMode && activeCounterComp}
+    <!-- Seamless 5v5 Counter Draft Blueprint Mode (from Home #1-#5 Draft 5 Hero Terkuat) -->
+    <CounterDraftPanel
+      options={counterComps}
+      selectedIdx={selectedCompIdx}
+      onSelect={(i) => (selectedCompIdx = i)}
+      {selectedEnemies}
+      {heroMap}
+      metaRank={counterDraftRank}
+    />
+
+    <!-- Live Power Spike, Game Plan & Vulnerabilities for Selected Counter Draft -->
+    <DraftTacticalPanel analysis={analyzeTeamDraftIntelligence(activeCounterHeroObjs, selectedEnemies)} />
+
+    <!-- 5v5 Matchup-Aware Item Counter Engine + Battle Spell & Emblem Talents -->
+    <MatchupItemCounterPanel plan={analyzeMatchupItemCounters(selectedEnemies)} />
+
+    <!-- Alternative Counters (lane-filterable for quick 1-2 hero swaps) -->
+    {#if recommendations.length > 0}
+      <section class="section">
+        <div class="sec-head">
+          <h2>{$t.counter.moreCountersTitle}</h2>
+        </div>
+        <LaneFilterBar selected={resultLane} onSelect={(lane) => (resultLane = lane)} />
+        {#if rest.length === 0}
+          <div class="empty-box">
+            <p>{$t.counter.emptyFiltered}</p>
+            <button type="button" class="reset-btn" on:click={() => (resultLane = "")}>
+              {$t.common.reset}
+            </button>
+          </div>
+        {:else}
+          <div class="alt-list">
+            {#each rest as rec, idx (rec.mlid)}
+              <button
+                type="button"
+                class="alt-row"
+                on:click={() => openHeroSheet(rec.mlid, "stats")}
+              >
+                <span class="alt-rank">#{idx + 1}</span>
+                <HeroAvatar name={rec.hero.name} imageKey={rec.hero.imageKey} size={36} />
+                <div class="alt-meta">
+                  <strong>{rec.hero.name}</strong>
+                  <span>{rec.hero.lanes.map((l) => l.toUpperCase()).join(" / ")}</span>
+                </div>
+                {#if rec.tier}<BadgeTier tier={rec.tier} size="xs" />{/if}
+                <span class="alt-score">{rec.displayScore}%</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {/if}
   {:else if visibleCounters.length === 0}
     <div class="empty-box">
       <p>{$t.counter.emptyFiltered}</p>
-      <button type="button" class="reset-btn" on:click={() => { resultLane = ""; comfortOnly = false; }}>
+      <button type="button" class="reset-btn" on:click={() => (resultLane = "")}>
         {$t.common.reset}
       </button>
     </div>
@@ -484,7 +561,6 @@
           {@const primaryEnemy = rec.matchups[0]?.enemy ?? selectedEnemies[0]}
           {@const fetchedItems = buildItemsByMlid[rec.mlid] ?? []}
           {@const heroCounterItems = primaryEnemy ? getHeroSpecificItemCounters(primaryEnemy) : fallbackCounterItems(primaryEnemy?.rolePrimary ?? "")}
-          {@const sqBadge = getSquadBadgeForHero(rec.mlid, $squadPool)}
 
           <article class="hard-card" class:first={idx === 0}>
             <div class="hard-head">
@@ -499,7 +575,6 @@
                   <div class="name-line">
                     <strong>{rec.hero.name}</strong>
                     {#if rec.tier}<BadgeTier tier={rec.tier} size="xs" />{/if}
-                    {#if sqBadge}<span class="sq-chip">{sqBadge.label}</span>{/if}
                   </div>
                   <span class="lane-line">
                     {rec.hero.lanes.map((l) => l.toUpperCase()).join(" / ")}
@@ -634,12 +709,6 @@
     </div>
   </div>
 {/if}
-
-<SquadPoolSheet
-  open={squadSheetOpen}
-  heroes={data.heroes}
-  onClose={() => (squadSheetOpen = false)}
-/>
 
 <style>
   .counter-page {
@@ -812,30 +881,6 @@
   .lane-inline {
     flex: 1;
     min-width: 0;
-  }
-
-  .filter-right {
-    display: flex;
-    gap: 5px;
-    flex-shrink: 0;
-  }
-
-  .pill-toggle {
-    min-height: 32px;
-    padding: 0 9px;
-    border-radius: 999px;
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-surface);
-    color: var(--text-secondary);
-    font-size: 0.68rem;
-    font-weight: 800;
-    white-space: nowrap;
-  }
-
-  .pill-toggle.active {
-    border-color: var(--border-active);
-    background: var(--accent-gold-bg);
-    color: var(--accent-gold);
   }
 
   .popular-box {
@@ -1291,17 +1336,6 @@
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .sq-chip {
-    font-size: 0.58rem;
-    font-weight: 800;
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: var(--accent-gold-bg);
-    border: 1px solid rgba(245, 184, 65, 0.34);
-    color: var(--accent-gold);
     white-space: nowrap;
   }
 
