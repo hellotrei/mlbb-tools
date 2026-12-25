@@ -59,6 +59,8 @@
   let countersLoading = false;
   let feedbackVotes: Record<string, "up" | "down"> = {};
   let touchStartX = 0;
+  let counterReqSeq = 0;
+  let lastCounterKey = "";
 
   $: heroByMlid = new Map(heroes.map((h) => [h.mlid, h]));
   $: activeHero = $heroSheet.mlid ? heroByMlid.get($heroSheet.mlid) ?? null : null;
@@ -74,7 +76,7 @@
   $: if ($heroSheet.open && $heroSheet.mlid) {
     void loadHeroStats($engine, $heroSheet.mlid);
     if ($heroSheet.tab === "counter") {
-      void loadHeroCounters($engine, $heroSheet.mlid);
+      void loadHeroCounters($engine, $heroSheet.mlid, $locale);
     }
   }
 
@@ -112,37 +114,53 @@
     }
   }
 
-  async function loadHeroCounters(eng: string, mlid: number) {
-    const key = `${eng}:${mlid}:${$locale}`;
+  async function loadHeroCounters(eng: string, mlid: number, currentLocale: "id" | "en") {
+    const key = `${eng}:${mlid}:${currentLocale}`;
     const cached = counterCache.get(key);
     if (cached) {
+      lastCounterKey = key;
       counters = cached;
+      countersLoading = false;
       return;
     }
 
+    if (key !== lastCounterKey) {
+      lastCounterKey = key;
+      counters = [];
+    }
+
+    const reqId = ++counterReqSeq;
     countersLoading = true;
     try {
       const targetHero = heroByMlid.get(mlid);
-      const res = await fetchCounterData(eng, mlid);
+      const [, res] = await Promise.all([
+        statsCache.has(eng) ? Promise.resolve() : loadHeroStats(eng, mlid),
+        fetchCounterData(eng, mlid)
+      ]);
+      if (reqId !== counterReqSeq) return;
+
+      const engStats = statsCache.get(eng);
       const rawItems = (res?.items ?? []) as Array<Record<string, unknown>>;
       const mapped: CounterItem[] = [];
 
-      for (const row of rawItems.slice(0, 3)) {
-        const cMlid = Number(row.counterMlid ?? row.mlid);
+      for (const row of rawItems) {
+        if (mapped.length >= 3) break;
+        const cMlid = Number(row.enemyMlid ?? row.counterMlid ?? row.mlid);
         const h = heroByMlid.get(cMlid);
-        if (!h || cMlid === mlid) continue;
+        if (!h || cMlid === mlid || mapped.some((m) => m.mlid === cMlid)) continue;
         const rawScore = Number(row.score ?? row.winRate ?? 0.5);
-        const pct = rawScore > 1 ? Math.min(99, rawScore) : Math.round(rawScore * 100);
+        const pct = rawScore > 1 ? Math.min(99, Math.round(rawScore)) : Math.round(rawScore * 100);
         const sameLane = Boolean(
           targetHero?.lanes?.some((lane) => h.lanes?.includes(lane)) || Number(row.sameLaneMatches ?? 0) > 0
         );
+        const tier = engStats?.get(cMlid)?.tier ?? (typeof row.tier === "string" ? row.tier : null);
         mapped.push({
           mlid: cMlid,
           name: h.name,
           imageKey: h.imageKey,
           rolePrimary: h.rolePrimary,
           lanes: h.lanes ?? [],
-          tier: typeof row.tier === "string" ? row.tier : null,
+          tier,
           scorePct: Math.max(50, Math.min(98, pct)),
           sameLane,
           tips: buildShortCounterTips({
@@ -150,21 +168,23 @@
             enemyName: targetHero?.name ?? "lawan",
             enemyRole: targetHero?.rolePrimary ?? "",
             sameLane,
-            locale: $locale
+            locale: currentLocale
           })
         });
       }
       counterCache.set(key, mapped);
       counters = mapped;
     } finally {
-      countersLoading = false;
+      if (reqId === counterReqSeq) {
+        countersLoading = false;
+      }
     }
   }
 
   function switchTab(tab: HeroSheetTab) {
     setHeroSheetTab(tab);
     if (tab === "counter" && $heroSheet.mlid) {
-      void loadHeroCounters($engine, $heroSheet.mlid);
+      void loadHeroCounters($engine, $heroSheet.mlid, $locale);
     }
   }
 
@@ -396,7 +416,12 @@
                         <span class="c-rank" class:top={i === 0}>#{i + 1}</span>
                         <HeroAvatar name={c.name} imageKey={c.imageKey} size={40} />
                         <div class="c-meta">
-                          <strong>{c.name}</strong>
+                          <div class="c-name-row">
+                            <strong>{c.name}</strong>
+                            {#if c.tier}
+                              <BadgeTier tier={c.tier} size="xs" />
+                            {/if}
+                          </div>
                           <span>{c.sameLane ? $t.sheet.laneMatchup : $t.sheet.compMatchup}</span>
                         </div>
                       </button>
@@ -420,6 +445,9 @@
                           >👎</button>
                         </div>
                       </div>
+                    </div>
+                    <div class="c-bar-track" aria-hidden="true">
+                      <div class="c-bar-fill" style={`width:${c.scorePct}%`}></div>
                     </div>
                     <p class="c-tip">{c.tips[0]}</p>
                   </article>
@@ -780,10 +808,37 @@
     color: var(--accent-gold);
   }
 
+  .c-meta {
+    min-width: 0;
+  }
+
+  .c-name-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+
   .c-meta strong {
     display: block;
     font-size: 0.86rem;
     font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .c-bar-track {
+    height: 4px;
+    border-radius: 999px;
+    background: var(--bg-interactive);
+    overflow: hidden;
+  }
+
+  .c-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--accent-crimson), var(--accent-gold));
   }
 
   .c-meta span {
