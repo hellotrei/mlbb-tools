@@ -8,6 +8,7 @@ export interface Dictionary {
     meta: string;
     tier: string;
     stats: string;
+    radar: string;
     counter: string;
     draft: string;
     tournaments: string;

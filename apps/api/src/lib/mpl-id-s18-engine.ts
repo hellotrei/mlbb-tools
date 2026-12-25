@@ -11,3 +11,4 @@ export const getMplIdS18HeroProfile = engine.getHeroProfile;
 export const analyzeMplIdS18Draft = engine.analyzeDraft;
 export const matchupMplIdS18Draft = engine.matchupDraft;
 export const getMplIdS18PostmatchIntelligence = engine.getPostmatchIntelligence;
+export const getMplIdS18TeamScouting = engine.getTeamScouting;

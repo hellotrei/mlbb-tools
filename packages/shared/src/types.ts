@@ -148,3 +148,96 @@ export interface DraftBanIntel {
   enemyMissingLanes: Lane[];
   targets: DraftBanIntelTarget[];
 }
+
+// ── Phase 3: Cross-Region Meta Divergence Radar ──────────────────────────────
+
+export interface MetaDivergenceRegionMetric {
+  presencePct: number;
+  winRatePct: number;
+  tier: Tier | null;
+}
+
+export interface MetaDivergenceItem {
+  mlid: number;
+  name: string;
+  imageKey: string;
+  rolePrimary: string;
+  lanes: string[];
+  ranked: MetaDivergenceRegionMetric;
+  mplId: MetaDivergenceRegionMetric;
+  mplPh: MetaDivergenceRegionMetric;
+  mct: MetaDivergenceRegionMetric;
+  proMaxPresence: number;
+  leadingLeague: "MPL PH S18" | "MPL ID S18" | "MCT SEA 2026";
+  gapPct: number;
+  favoredRegion?: "PH" | "ID";
+}
+
+export interface MetaDivergenceResponse {
+  generatedAt: string;
+  proSleepers: MetaDivergenceItem[];
+  rankedTraps: MetaDivergenceItem[];
+  regionClash: MetaDivergenceItem[];
+}
+
+// ── Phase 3: Opponent Scouting Dossier ───────────────────────────────────────
+
+export interface TeamScoutingHeroStat {
+  mlid: number;
+  heroName: string;
+  picks: number;
+  wins: number;
+  winRate: number;
+}
+
+export interface TeamScoutingBanStat {
+  mlid: number;
+  heroName: string;
+  bans: number;
+  banRate: number;
+}
+
+export interface TeamScoutingDuoStat {
+  mlidA: number;
+  heroNameA: string;
+  mlidB: number;
+  heroNameB: string;
+  games: number;
+  wins: number;
+  winRate: number;
+}
+
+export interface TeamScoutingDossier {
+  teamName: string;
+  mapsPlayed: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  blueMaps: number;
+  blueWins: number;
+  blueWinRate: number | null;
+  redMaps: number;
+  redWins: number;
+  redWinRate: number | null;
+  tempoStyle: string;
+  signaturePicks: TeamScoutingHeroStat[];
+  respectBansAgainst: TeamScoutingBanStat[];
+  ownPriorityBans: TeamScoutingBanStat[];
+  topDuos: TeamScoutingDuoStat[];
+}
+
+export interface TournamentScoutingResponse {
+  engine: string;
+  totalMaps: number;
+  teams: TeamScoutingDossier[];
+}
+
+// ── Phase 3: Draft Diff vs Execution Diff ────────────────────────────────────
+
+export type DraftDiffVerdict = "draft_diff" | "outplay_diff" | "as_expected";
+
+export interface GameDraftEvaluation {
+  winnerDraftProb: number;
+  loserDraftProb: number;
+  verdict: DraftDiffVerdict;
+}

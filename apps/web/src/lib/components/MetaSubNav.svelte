@@ -1,7 +1,7 @@
 <script lang="ts">
   import { t } from "$lib/i18n";
 
-  export let active: "tier" | "stats" = "tier";
+  export let active: "tier" | "stats" | "radar" = "tier";
 </script>
 
 <nav class="subnav" aria-label="Meta sections">
@@ -11,12 +11,15 @@
   <a href="/hero-statistics" class="seg" class:active={active === "stats"} aria-current={active === "stats" ? "page" : undefined}>
     {$t.nav.stats}
   </a>
+  <a href="/meta-radar" class="seg" class:active={active === "radar"} aria-current={active === "radar" ? "page" : undefined}>
+    {$t.nav.radar}
+  </a>
 </nav>
 
 <style>
   .subnav {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 4px;
     padding: 4px;
     border-radius: var(--radius-md);

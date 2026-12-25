@@ -1,8 +1,19 @@
 import { asc, desc } from "drizzle-orm";
 import { db, heroRolePool, heroes } from "@mlbb/db";
-import type { DraftAnalyzeBody, DraftBanIntel, DraftBanIntelCategory, DraftLane, Tier } from "@mlbb/shared";
+import type {
+  DraftAnalyzeBody,
+  DraftBanIntel,
+  DraftBanIntelCategory,
+  DraftDiffVerdict,
+  DraftLane,
+  GameDraftEvaluation,
+  TeamScoutingDossier,
+  Tier,
+  TournamentScoutingResponse
+} from "@mlbb/shared";
 import {
   analyzeDamageBalance,
+  analyzeTeamDraftIntelligence,
   buildTacticalReasons,
   classifyCounterRelation,
   classifyHeroDamageType,
@@ -352,6 +363,7 @@ type TournamentPostmatchItem = {
   confidenceReason: string;
   dataMode: string;
   matchDate?: string | null;
+  draftEvalSummary?: GameDraftEvaluation | null;
   gameDetails?: Array<{
     gameNumber: number;
     mapName?: string | null;
@@ -365,6 +377,7 @@ type TournamentPostmatchItem = {
     redPicks: Array<{ mlid: number; heroName: string }>;
     blueBans: Array<{ mlid: number; heroName: string }>;
     redBans: Array<{ mlid: number; heroName: string }>;
+    draftEval?: GameDraftEvaluation | null;
   }>;
 };
 
@@ -2870,7 +2883,12 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
     draftLogCoverage: number;
     items: TournamentPostmatchItem[];
   }> {
-    const dataset = await getDataset();
+    const [dataset, prior, heroCatalog] = await Promise.all([
+      getDataset(),
+      loadConsensusPrior(),
+      getHeroCatalogLite()
+    ]);
+    const capabilities = buildEngineCapabilities(dataset.totalMaps);
 
     const source = dataset.matches.length > 0 ? dataset.matches : null;
 
@@ -2942,10 +2960,29 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
         const redTeamName = game.team1Side === "red" ? team1Name : team2Name;
         const winnerSide: "blue" | "red" = game.winnerTeam === "team1" ? game.team1Side : game.team1Side === "blue" ? "red" : "blue";
         const winnerTeamName = game.winnerTeam === "team1" ? team1Name : team2Name;
-        const bluePicks = heroRefsFromMlids(dataset, game.team1Side === "blue" ? game.team1Picks : game.team2Picks);
-        const redPicks = heroRefsFromMlids(dataset, game.team1Side === "red" ? game.team1Picks : game.team2Picks);
+        const bluePickMlids = game.team1Side === "blue" ? game.team1Picks : game.team2Picks;
+        const redPickMlids = game.team1Side === "red" ? game.team1Picks : game.team2Picks;
+        const bluePicks = heroRefsFromMlids(dataset, bluePickMlids);
+        const redPicks = heroRefsFromMlids(dataset, redPickMlids);
         const blueBans = heroRefsFromMlids(dataset, game.team1Side === "blue" ? game.team1Bans : game.team2Bans);
         const redBans = heroRefsFromMlids(dataset, game.team1Side === "red" ? game.team1Bans : game.team2Bans);
+
+        let draftEval: GameDraftEvaluation | null = null;
+        if (bluePickMlids.length === 5 && redPickMlids.length === 5) {
+          const ev = evaluateTournamentTeamWinProb(
+            dataset,
+            prior,
+            heroCatalog,
+            bluePickMlids,
+            redPickMlids,
+            capabilities.matchup
+          );
+          const winnerDraftProb = Number((winnerSide === "blue" ? ev.allyWinProb : ev.enemyWinProb).toFixed(1));
+          const loserDraftProb = Number((100 - winnerDraftProb).toFixed(1));
+          const verdict: DraftDiffVerdict =
+            winnerDraftProb >= 58 ? "draft_diff" : winnerDraftProb <= 42 ? "outplay_diff" : "as_expected";
+          draftEval = { winnerDraftProb, loserDraftProb, verdict };
+        }
 
         return {
           gameNumber: game.gameNumber,
@@ -2959,9 +2996,26 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
           bluePicks,
           redPicks,
           blueBans,
-          redBans
+          redBans,
+          draftEval
         };
       });
+
+      const validEvals = gameDetails
+        .map((g) => g.draftEval)
+        .filter((e): e is GameDraftEvaluation => Boolean(e));
+      const draftEvalSummary: GameDraftEvaluation | null =
+        validEvals.length > 0
+          ? (() => {
+              const avgWin = Number(
+                (validEvals.reduce((sum, e) => sum + e.winnerDraftProb, 0) / validEvals.length).toFixed(1)
+              );
+              const avgLose = Number((100 - avgWin).toFixed(1));
+              const verdict: DraftDiffVerdict =
+                avgWin >= 58 ? "draft_diff" : avgWin <= 42 ? "outplay_diff" : "as_expected";
+              return { winnerDraftProb: avgWin, loserDraftProb: avgLose, verdict };
+            })()
+          : null;
 
       return {
         matchId: index + 1,
@@ -2978,6 +3032,7 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
         confidenceReason: `Generated from ${engineId} Liquipedia regular-season match dataset.`,
         dataMode: "liquipedia_regular_season",
         matchDate: match.matchDate ?? null,
+        draftEvalSummary,
         gameDetails
       } satisfies TournamentPostmatchItem;
     });
@@ -2996,6 +3051,208 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
     };
   }
 
+  async function getTeamScouting(): Promise<TournamentScoutingResponse> {
+    const [dataset, heroCatalog] = await Promise.all([getDataset(), getHeroCatalogLite()]);
+    if (dataset.matches.length === 0 && dataset.maps.length === 0) {
+      return { engine: engineId, totalMaps: 0, teams: [] };
+    }
+
+    type TeamBucket = {
+      teamName: string;
+      mapsPlayed: number;
+      wins: number;
+      blueMaps: number;
+      blueWins: number;
+      redMaps: number;
+      redWins: number;
+      picks: Map<number, { picks: number; wins: number }>;
+      respectBans: Map<number, number>;
+      ownBans: Map<number, number>;
+      duos: Map<string, { a: number; b: number; games: number; wins: number }>;
+    };
+
+    const buckets = new Map<string, TeamBucket>();
+    const normalizeTeamKey = (raw: string): string =>
+      (raw || "")
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim();
+
+    const ensureBucket = (name: string): TeamBucket | null => {
+      const clean = (name || "").trim();
+      const key = normalizeTeamKey(clean);
+      if (!key || key === "tbd" || key === "unknown" || key === "team 1" || key === "team 2") return null;
+      let b = buckets.get(key);
+      if (!b) {
+        b = {
+          teamName: clean,
+          mapsPlayed: 0,
+          wins: 0,
+          blueMaps: 0,
+          blueWins: 0,
+          redMaps: 0,
+          redWins: 0,
+          picks: new Map(),
+          respectBans: new Map(),
+          ownBans: new Map(),
+          duos: new Map()
+        };
+        buckets.set(key, b);
+      }
+      return b;
+    };
+
+    const nameOf = (mlid: number): string =>
+      dataset.heroes.get(mlid)?.hero.name ?? heroCatalog.get(mlid)?.name ?? String(mlid);
+
+    const recordSide = (
+      teamName: string,
+      side: "blue" | "red",
+      didWin: boolean,
+      teamPicks: number[],
+      teamOwnBans: number[],
+      opponentBansAgainst: number[]
+    ) => {
+      const b = ensureBucket(teamName);
+      if (!b) return;
+      b.mapsPlayed += 1;
+      if (didWin) b.wins += 1;
+      if (side === "blue") {
+        b.blueMaps += 1;
+        if (didWin) b.blueWins += 1;
+      } else {
+        b.redMaps += 1;
+        if (didWin) b.redWins += 1;
+      }
+
+      for (const mlid of teamPicks) {
+        const cur = b.picks.get(mlid) ?? { picks: 0, wins: 0 };
+        cur.picks += 1;
+        if (didWin) cur.wins += 1;
+        b.picks.set(mlid, cur);
+      }
+
+      for (const banMlid of opponentBansAgainst) {
+        b.respectBans.set(banMlid, (b.respectBans.get(banMlid) ?? 0) + 1);
+      }
+
+      for (const banMlid of teamOwnBans) {
+        b.ownBans.set(banMlid, (b.ownBans.get(banMlid) ?? 0) + 1);
+      }
+
+      const sortedPicks = [...new Set(teamPicks)].sort((x, y) => x - y);
+      for (let i = 0; i < sortedPicks.length; i++) {
+        for (let j = i + 1; j < sortedPicks.length; j++) {
+          const a = sortedPicks[i]!;
+          const c = sortedPicks[j]!;
+          const key = `${a}:${c}`;
+          const cur = b.duos.get(key) ?? { a, b: c, games: 0, wins: 0 };
+          cur.games += 1;
+          if (didWin) cur.wins += 1;
+          b.duos.set(key, cur);
+        }
+      }
+    };
+
+    if (dataset.matches.length > 0) {
+      for (const match of dataset.matches) {
+        for (const game of match.games) {
+          const t1Side: "blue" | "red" = game.team1Side;
+          const t2Side: "blue" | "red" = game.team1Side === "blue" ? "red" : "blue";
+          recordSide(match.team1Name, t1Side, game.winnerTeam === "team1", game.team1Picks, game.team1Bans, game.team2Bans);
+          recordSide(match.team2Name, t2Side, game.winnerTeam === "team2", game.team2Picks, game.team2Bans, game.team1Bans);
+        }
+      }
+    } else {
+      for (const map of dataset.maps) {
+        recordSide(map.teamBlueName, "blue", map.winner === "blue", map.bluePicks, map.blueBans, map.redBans);
+        recordSide(map.teamRedName, "red", map.winner === "red", map.redPicks, map.redBans, map.blueBans);
+      }
+    }
+
+    const teams: TeamScoutingDossier[] = Array.from(buckets.values()).map((b) => {
+      const signaturePicks = Array.from(b.picks.entries())
+        .map(([mlid, st]) => ({
+          mlid,
+          heroName: nameOf(mlid),
+          picks: st.picks,
+          wins: st.wins,
+          winRate: st.picks > 0 ? Number(((st.wins / st.picks) * 100).toFixed(1)) : 0
+        }))
+        .sort((x, y) => (y.picks !== x.picks ? y.picks - x.picks : y.winRate - x.winRate))
+        .slice(0, 5);
+
+      const respectBansAgainst = Array.from(b.respectBans.entries())
+        .map(([mlid, bans]) => ({
+          mlid,
+          heroName: nameOf(mlid),
+          bans,
+          banRate: b.mapsPlayed > 0 ? Number(((bans / b.mapsPlayed) * 100).toFixed(1)) : 0
+        }))
+        .sort((x, y) => y.bans - x.bans)
+        .slice(0, 5);
+
+      const ownPriorityBans = Array.from(b.ownBans.entries())
+        .map(([mlid, bans]) => ({
+          mlid,
+          heroName: nameOf(mlid),
+          bans,
+          banRate: b.mapsPlayed > 0 ? Number(((bans / b.mapsPlayed) * 100).toFixed(1)) : 0
+        }))
+        .sort((x, y) => y.bans - x.bans)
+        .slice(0, 4);
+
+      const topDuos = Array.from(b.duos.values())
+        .filter((d) => d.games >= 2)
+        .map((d) => ({
+          mlidA: d.a,
+          heroNameA: nameOf(d.a),
+          mlidB: d.b,
+          heroNameB: nameOf(d.b),
+          games: d.games,
+          wins: d.wins,
+          winRate: Number(((d.wins / d.games) * 100).toFixed(1))
+        }))
+        .sort((x, y) => (y.games !== x.games ? y.games - x.games : y.winRate - x.winRate))
+        .slice(0, 3);
+
+      const topHeroInputs = signaturePicks
+        .map((p) => dataset.heroes.get(p.mlid)?.hero ?? heroCatalog.get(p.mlid))
+        .filter((h): h is HeroRow => Boolean(h));
+      const tempoStyle =
+        topHeroInputs.length > 0
+          ? analyzeTeamDraftIntelligence(topHeroInputs, []).winCondition.label.id
+          : "Teamfight 5v5";
+
+      return {
+        teamName: b.teamName,
+        mapsPlayed: b.mapsPlayed,
+        wins: b.wins,
+        losses: Math.max(0, b.mapsPlayed - b.wins),
+        winRate: b.mapsPlayed > 0 ? Number(((b.wins / b.mapsPlayed) * 100).toFixed(1)) : 0,
+        blueMaps: b.blueMaps,
+        blueWins: b.blueWins,
+        blueWinRate: b.blueMaps > 0 ? Number(((b.blueWins / b.blueMaps) * 100).toFixed(1)) : null,
+        redMaps: b.redMaps,
+        redWins: b.redWins,
+        redWinRate: b.redMaps > 0 ? Number(((b.redWins / b.redMaps) * 100).toFixed(1)) : null,
+        tempoStyle,
+        signaturePicks,
+        respectBansAgainst,
+        ownPriorityBans,
+        topDuos
+      };
+    });
+
+    teams.sort((a, b) => (b.winRate !== a.winRate ? b.winRate - a.winRate : b.wins - a.wins));
+    return {
+      engine: engineId,
+      totalMaps: dataset.totalMaps,
+      teams
+    };
+  }
+
   return {
     getStatus,
     getHeroList,
@@ -3003,6 +3260,7 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
     getHeroProfile,
     analyzeDraft,
     matchupDraft,
-    getPostmatchIntelligence
+    getPostmatchIntelligence,
+    getTeamScouting
   };
 }

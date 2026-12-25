@@ -27,7 +27,8 @@ import {
   tierQuerySchema,
   type Tier,
   type TierResultRow,
-  type HeroBuildsPayload
+  type HeroBuildsPayload,
+  type TournamentScoutingResponse
 } from "@mlbb/shared";
 import {
   db,
@@ -51,11 +52,12 @@ import {
 import { cacheGet, cacheDel, cachePing, cacheSet, closeCache } from "./lib/cache";
 import { invalidateConsensusPriorCache, loadConsensusPrior } from "./lib/consensus-prior";
 import { getTopMetaCompositions } from "./lib/meta-compositions";
+import { getMetaDivergenceRadar } from "./lib/meta-divergence";
 import { stableHash } from "./lib/hash";
-import { analyzeMplIdS18Draft, getMplIdS18HeroCounters, getMplIdS18HeroList, getMplIdS18HeroProfile, getMplIdS18PostmatchIntelligence, getMplIdS18Status, matchupMplIdS18Draft } from "./lib/mpl-id-s18-engine";
-import { analyzeMplPhS18Draft, getMplPhS18HeroCounters, getMplPhS18HeroList, getMplPhS18HeroProfile, getMplPhS18PostmatchIntelligence, getMplPhS18Status, matchupMplPhS18Draft } from "./lib/mpl-ph-s18-engine";
+import { analyzeMplIdS18Draft, getMplIdS18HeroCounters, getMplIdS18HeroList, getMplIdS18HeroProfile, getMplIdS18PostmatchIntelligence, getMplIdS18Status, getMplIdS18TeamScouting, matchupMplIdS18Draft } from "./lib/mpl-id-s18-engine";
+import { analyzeMplPhS18Draft, getMplPhS18HeroCounters, getMplPhS18HeroList, getMplPhS18HeroProfile, getMplPhS18PostmatchIntelligence, getMplPhS18Status, getMplPhS18TeamScouting, matchupMplPhS18Draft } from "./lib/mpl-ph-s18-engine";
 import { analyzeCommunityDraft, getCommunityHeroCounters, getCommunityHeroList, getCommunityHeroProfile, getCommunityPostmatchIntelligence, getCommunityStatus, matchupCommunityDraft } from "./lib/community-engine-wrapper";
-import { analyzeMct2026Draft, getMct2026HeroCounters, getMct2026HeroList, getMct2026HeroProfile, getMct2026PostmatchIntelligence, getMct2026Status, matchupMct2026Draft } from "./lib/mct-2026-engine";
+import { analyzeMct2026Draft, getMct2026HeroCounters, getMct2026HeroList, getMct2026HeroProfile, getMct2026PostmatchIntelligence, getMct2026Status, getMct2026TeamScouting, matchupMct2026Draft } from "./lib/mct-2026-engine";
 import { fetchCommunityCounterScores } from "./lib/supabase-counters";
 import {
   buildPlayoffBracketView,
@@ -89,6 +91,7 @@ type TournamentRouteRegistration = {
   analyzeDraft: (body: DraftAnalyzeBody) => Promise<TournamentAnalyzeResult>;
   matchupDraft: (body: { allyMlids: number[]; enemyMlids: number[] }) => Promise<TournamentMatchupResult>;
   getPostmatchIntelligence: () => Promise<TournamentPostmatchResult>;
+  getTeamScouting?: () => Promise<TournamentScoutingResponse>;
 };
 
 function computeScoresFromVotePairs(
@@ -415,7 +418,7 @@ const patchDraftLogBodySchema = z.object({
 });
 
 function registerTournamentRoutes(config: TournamentRouteRegistration) {
-  const { slug, label, getStatus, getHeroList, getHeroCounters, getHeroProfile, analyzeDraft, matchupDraft, getPostmatchIntelligence } = config;
+  const { slug, label, getStatus, getHeroList, getHeroCounters, getHeroProfile, analyzeDraft, matchupDraft, getPostmatchIntelligence, getTeamScouting } = config;
 
   app.get(`/draft/${slug}/hero/:mlid`, zValidator("param", tournamentHeroParamsSchema), async (c) => {
     const { mlid } = c.req.valid("param");
@@ -431,8 +434,34 @@ function registerTournamentRoutes(config: TournamentRouteRegistration) {
     return c.json(status, status.available ? 200 : 503);
   });
 
+  app.get(`/draft/${slug}/scouting`, async (c) => {
+    setPublicCache(c, 900, 1800);
+    if (!getTeamScouting) {
+      return c.json({ engine: slug, totalMaps: 0, teams: [] } satisfies TournamentScoutingResponse);
+    }
+    const cacheKey = `scouting:${slug}:v2`;
+    const cached = await cacheGet<TournamentScoutingResponse>(cacheKey);
+    if (cached) return c.json(cached);
+
+    try {
+      const payload = await getTeamScouting();
+      await cacheSet(cacheKey, payload, 900);
+      return c.json(payload);
+    } catch (error) {
+      return c.json(
+        {
+          engine: slug,
+          totalMaps: 0,
+          teams: [],
+          reason: error instanceof Error ? error.message : `${label} scouting is unavailable.`
+        },
+        503
+      );
+    }
+  });
+
   app.get(`/draft/${slug}/postmatch-intelligence`, async (c) => {
-    const cacheKey = `postmatch:${slug}:intelligence:v1`;
+    const cacheKey = `postmatch:${slug}:intelligence:v2`;
     const cached = await cacheGet<{
       methodologyNote: string;
       draftLogCoverage: number;
@@ -16439,7 +16468,8 @@ registerTournamentRoutes({
   getHeroProfile: getMplIdS18HeroProfile,
   analyzeDraft: analyzeMplIdS18Draft,
   matchupDraft: matchupMplIdS18Draft,
-  getPostmatchIntelligence: getMplIdS18PostmatchIntelligence
+  getPostmatchIntelligence: getMplIdS18PostmatchIntelligence,
+  getTeamScouting: getMplIdS18TeamScouting
 });
 
 registerTournamentRoutes({
@@ -16451,7 +16481,8 @@ registerTournamentRoutes({
   getHeroProfile: getMplPhS18HeroProfile,
   analyzeDraft: analyzeMplPhS18Draft,
   matchupDraft: matchupMplPhS18Draft,
-  getPostmatchIntelligence: getMplPhS18PostmatchIntelligence
+  getPostmatchIntelligence: getMplPhS18PostmatchIntelligence,
+  getTeamScouting: getMplPhS18TeamScouting
 });
 
 registerTournamentRoutes({
@@ -16475,7 +16506,23 @@ registerTournamentRoutes({
   getHeroProfile: getMct2026HeroProfile,
   analyzeDraft: analyzeMct2026Draft,
   matchupDraft: matchupMct2026Draft,
-  getPostmatchIntelligence: getMct2026PostmatchIntelligence
+  getPostmatchIntelligence: getMct2026PostmatchIntelligence,
+  getTeamScouting: getMct2026TeamScouting
+});
+
+app.get("/meta/divergence", async (c) => {
+  setPublicCache(c, 900, 1800);
+  try {
+    const payload = await getMetaDivergenceRadar();
+    return c.json(payload);
+  } catch (error) {
+    return c.json(
+      {
+        message: error instanceof Error ? error.message : "Meta divergence radar unavailable."
+      },
+      503
+    );
+  }
 });
 
 app.get("/draft/active-snapshot", async (c) => {

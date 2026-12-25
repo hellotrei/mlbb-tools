@@ -11,6 +11,7 @@ export interface SeriesGameRecord {
   enemyMlids: number[];
   allyBans: number[];
   enemyBans: number[];
+  allyDraftProb?: number | null;
 }
 
 export interface SeriesDraftState {

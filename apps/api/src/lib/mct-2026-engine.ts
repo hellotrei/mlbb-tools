@@ -11,3 +11,4 @@ export const getMct2026HeroProfile = engine.getHeroProfile;
 export const analyzeMct2026Draft = engine.analyzeDraft;
 export const matchupMct2026Draft = engine.matchupDraft;
 export const getMct2026PostmatchIntelligence = engine.getPostmatchIntelligence;
+export const getMct2026TeamScouting = engine.getTeamScouting;

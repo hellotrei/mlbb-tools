@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import type { GameDraftEvaluation, TeamScoutingDossier } from "@mlbb/shared";
   import { HeroAvatar, Skeleton } from "@mlbb/ui";
   import { apiUrl } from "$lib/api";
   import { t } from "$lib/i18n";
@@ -8,6 +9,7 @@
   import { compositionsByEngine, ensureMetaCompositions } from "$lib/stores/meta-compositions";
   import { fetchStatsData } from "$lib/tournament-engines";
   import MetaDraftCard from "$lib/components/MetaDraftCard.svelte";
+  import TeamScoutingDossierPanel from "$lib/components/TeamScoutingDossier.svelte";
 
   type HeroLite = {
     mlid: number;
@@ -33,6 +35,7 @@
     roundLabel?: string | null;
     winnerTeam: { name: string } | null;
     loserTeam: { name: string } | null;
+    draftEvalSummary?: GameDraftEvaluation | null;
     gameDetails?: Array<{
       gameNumber: number;
       mvp?: string | null;
@@ -40,6 +43,7 @@
       winnerTeamName: string;
       bluePicks: Array<{ mlid: number; heroName: string }>;
       redPicks: Array<{ mlid: number; heroName: string }>;
+      draftEval?: GameDraftEvaluation | null;
     }>;
   };
 
@@ -109,12 +113,13 @@
   let proLoading = false;
   let proMatches: ProMatchItem[] = [];
   let contested: ContestedHero[] = [];
+  let scoutingTeams: TeamScoutingDossier[] = [];
   let eventSearch = "";
   let rulesOpen = false;
   let waTeamName = "";
   let waError = "";
 
-  const leagueCache = new Map<string, { matches: ProMatchItem[]; contested: ContestedHero[] }>();
+  const leagueCache = new Map<string, { matches: ProMatchItem[]; contested: ContestedHero[]; scouting: TeamScoutingDossier[] }>();
 
   $: heroByMlid = new Map((data.heroes ?? []).map((h) => [h.mlid, h]));
   $: leagueComps = ($compositionsByEngine[selectedLeague.slug] ?? []).slice(0, 2);
@@ -141,17 +146,20 @@
     if (cached) {
       proMatches = cached.matches;
       contested = cached.contested;
+      scoutingTeams = cached.scouting;
       return;
     }
 
     proLoading = true;
     try {
-      const [pmRes, statsRes] = await Promise.all([
+      const [pmRes, statsRes, scoutRes] = await Promise.all([
         fetch(apiUrl(`/draft/${league.slug}/postmatch-intelligence`)).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        fetchStatsData(league.engineKey)
+        fetchStatsData(league.engineKey),
+        fetch(apiUrl(`/draft/${league.slug}/scouting`)).then((r) => (r.ok ? r.json() : null)).catch(() => null)
       ]);
 
       const matches = ((pmRes?.items ?? []) as ProMatchItem[]).slice(0, 8);
+      const scouting = ((scoutRes?.teams ?? []) as TeamScoutingDossier[]).slice(0, 12);
       const topContested: ContestedHero[] = (statsRes?.items ?? [])
         .map((raw) => {
           const mlid = Number(raw.mlid);
@@ -172,9 +180,10 @@
         .sort((a, b) => b.presence - a.presence)
         .slice(0, 8);
 
-      leagueCache.set(league.slug, { matches, contested: topContested });
+      leagueCache.set(league.slug, { matches, contested: topContested, scouting });
       proMatches = matches;
       contested = topContested;
+      scoutingTeams = scouting;
     } finally {
       proLoading = false;
     }
@@ -288,6 +297,17 @@
         </section>
       {/if}
 
+      <!-- Opponent Scouting Dossier (Phase 3) -->
+      {#if scoutingTeams.length > 0}
+        <TeamScoutingDossierPanel
+          teams={scoutingTeams}
+          engineKey={selectedLeague.engineKey}
+          {heroByMlid}
+          {logoOf}
+          {handleLogoErr}
+        />
+      {/if}
+
       <!-- Pro Meta Drafts Preview -->
       {#if leagueComps.length > 0}
         <section class="block">
@@ -319,6 +339,7 @@
             {#each proMatches as m (m.matchId)}
               {@const g1 = m.gameDetails?.[0]}
               {@const winPicks = g1 ? (g1.winnerSide === "blue" ? g1.bluePicks : g1.redPicks) : []}
+              {@const dEval = m.draftEvalSummary ?? g1?.draftEval ?? null}
               <article class="match-card">
                 <div class="m-top">
                   <span class="m-tag">{selectedLeague.label}</span>
@@ -336,6 +357,28 @@
                     <img src={logoOf(m.loserTeam?.name ?? "")} alt="" width="26" height="26" on:error={handleLogoErr} />
                   </div>
                 </div>
+
+                {#if dEval}
+                  <div class="draft-eval-strip verdict-{dEval.verdict}">
+                    <span class="de-badge">
+                      {dEval.verdict === "draft_diff"
+                        ? $t.phase3.verdictDraftDiff
+                        : dEval.verdict === "outplay_diff"
+                          ? $t.phase3.verdictOutplay
+                          : $t.phase3.verdictEven}
+                    </span>
+                    <span class="de-prob">
+                      {$t.phase3.draftProbLbl}: <strong>{dEval.winnerDraftProb.toFixed(0)}%</strong> vs {dEval.loserDraftProb.toFixed(0)}%
+                    </span>
+                    <p class="de-note">
+                      {dEval.verdict === "draft_diff"
+                        ? $t.phase3.explainDraftDiff
+                        : dEval.verdict === "outplay_diff"
+                          ? $t.phase3.explainOutplay
+                          : $t.phase3.explainEven}
+                    </p>
+                  </div>
+                {/if}
 
                 {#if g1?.mvp}
                   <div class="mvp-row">
@@ -919,6 +962,64 @@
   .wa-err {
     font-size: 0.74rem;
     color: var(--accent-crimson);
+  }
+
+  .draft-eval-strip {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 7px 9px;
+    border-radius: 9px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .draft-eval-strip.verdict-draft_diff {
+    border-color: rgba(245, 184, 65, 0.32);
+    background: rgba(245, 184, 65, 0.08);
+  }
+
+  .draft-eval-strip.verdict-outplay_diff {
+    border-color: rgba(244, 63, 94, 0.32);
+    background: rgba(244, 63, 94, 0.08);
+  }
+
+  .de-badge {
+    font-size: 0.58rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: var(--accent-cobalt-bg);
+    color: #60a5fa;
+  }
+
+  .verdict-draft_diff .de-badge {
+    background: var(--accent-gold-bg);
+    color: var(--accent-gold);
+  }
+
+  .verdict-outplay_diff .de-badge {
+    background: var(--accent-crimson-bg);
+    color: var(--accent-crimson);
+  }
+
+  .de-prob {
+    font-size: 0.66rem;
+    color: var(--text-secondary);
+  }
+
+  .de-prob strong {
+    color: var(--text-primary);
+  }
+
+  .de-note {
+    width: 100%;
+    font-size: 0.66rem;
+    color: var(--text-secondary);
+    line-height: 1.3;
   }
 
   @media (min-width: 1024px) {

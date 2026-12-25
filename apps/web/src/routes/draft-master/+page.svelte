@@ -547,7 +547,8 @@
       allyMlids: [...allyPicks],
       enemyMlids: [...enemyPicks],
       allyBans: [...allyBans],
-      enemyBans: [...enemyBans]
+      enemyBans: [...enemyBans],
+      allyDraftProb: matchup?.allyWinProb ?? null
     });
     const target = getSeriesWinTarget($seriesDraft.format);
     const done = $seriesDraft.allyWins >= target || $seriesDraft.enemyWins >= target;
@@ -963,6 +964,20 @@
             <div class="series-hist">
               <span class="sh-lbl">{$t.phase2.seriesHistory}</span>
               {#each $seriesDraft.games as g (g.gameNumber)}
+                {@const gDiffLabel =
+                  g.allyDraftProb == null
+                    ? null
+                    : g.winner === "ally"
+                      ? g.allyDraftProb >= 58
+                        ? $t.phase3.verdictDraftDiff
+                        : g.allyDraftProb <= 42
+                          ? $t.phase3.verdictOutplay
+                          : $t.phase3.verdictEven
+                      : g.allyDraftProb >= 58
+                        ? $t.phase3.verdictExecDiff
+                        : g.allyDraftProb <= 42
+                          ? $t.phase3.verdictDraftDiff
+                          : $t.phase3.verdictEven}
                 <div class="sh-row">
                   <span class="sh-num">G{g.gameNumber}</span>
                   <span class="sh-win" class:enemy={g.winner === "enemy"}>{g.winner === "ally" ? "WIN" : "LOSS"}</span>
@@ -971,6 +986,9 @@
                       <HeroAvatar name={heroName(id)} imageKey={heroImage(id)} size={20} />
                     {/each}
                   </div>
+                  {#if gDiffLabel}
+                    <span class="sh-diff">{gDiffLabel}</span>
+                  {/if}
                 </div>
               {/each}
             </div>
@@ -2392,6 +2410,17 @@
   .sh-avatars {
     display: flex;
     gap: 4px;
+  }
+
+  .sh-diff {
+    margin-left: auto;
+    font-size: 0.56rem;
+    font-weight: 800;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: var(--accent-gold-bg);
+    color: var(--accent-gold);
+    white-space: nowrap;
   }
 
   .picker-tile:disabled {
