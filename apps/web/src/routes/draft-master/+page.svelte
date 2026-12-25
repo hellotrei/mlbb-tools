@@ -932,7 +932,7 @@
               </h3>
               <span class="sc-score">
                 Ally <strong>{$seriesDraft.allyWins}</strong> – <strong>{$seriesDraft.enemyWins}</strong> Enemy
-                · 🔒 {globalFearlessMap.size} {$t.phase2.lockedHeroes}
+                · {globalFearlessMap.size} {$t.phase2.lockedHeroes}
               </span>
             </div>
             <button type="button" class="hud-btn danger" on:click={handleResetFullSeries}>
@@ -1010,7 +1010,7 @@
             class="sb-lock-btn"
             on:click={() => (showFearlessDrawer = !showFearlessDrawer)}
           >
-            🔒 {globalFearlessMap.size} {$t.phase2.lockedHeroes}
+            {globalFearlessMap.size} {$t.phase2.lockedHeroes}
           </button>
           <button type="button" class="sb-reset" on:click={handleResetFullSeries}>×</button>
         </div>
@@ -1280,7 +1280,7 @@
             <HeroAvatar name={h.name} imageKey={h.imageKey} size={42} />
             <span>{h.name}</span>
             {#if lockGame}
-              <i class="lock-tag">🔒 G{lockGame}</i>
+              <i class="lock-tag">G{lockGame}</i>
             {/if}
           </button>
         {/each}

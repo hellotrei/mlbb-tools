@@ -55,7 +55,7 @@
         rightLabel: "MPL ID S18",
         rightPct: item.mplId.presencePct,
         rightWr: item.mplId.winRatePct,
-        badge: `${item.favoredRegion ?? "PH"} +${item.gapPct.toFixed(0)}%`
+        badge: `+${item.gapPct.toFixed(0)}% ${$t.phase3.inRegionPrep} ${item.favoredRegion ?? "PH"}`
       };
     }
     if (activeTab === "traps") {
@@ -71,7 +71,7 @@
             : item.leadingLeague === "MPL ID S18"
               ? item.mplId.winRatePct
               : item.mct.winRatePct,
-        badge: `+${item.gapPct.toFixed(0)}% ${$t.phase3.gapLbl}`
+        badge: `+${item.gapPct.toFixed(0)}% ${$t.phase3.inRankedSuffix}`
       };
     }
     return {
@@ -86,7 +86,7 @@
       rightLabel: $t.phase3.rankedLbl,
       rightPct: item.ranked.presencePct,
       rightWr: item.ranked.winRatePct,
-      badge: `+${item.gapPct.toFixed(0)}% ${$t.phase3.gapLbl}`
+      badge: `+${item.gapPct.toFixed(0)}% ${$t.phase3.inProSuffix}`
     };
   }
 </script>
@@ -99,12 +99,7 @@
   <div class="sticky-dock">
     <MetaSubNav active="radar" />
 
-    <div class="radar-head">
-      <h1>{$t.phase3.radarTitle}</h1>
-      <p>{$t.phase3.radarSub}</p>
-    </div>
-
-    <div class="tab-pills" role="tablist">
+    <div class="tab-track" role="tablist">
       <button
         type="button"
         role="tab"
@@ -113,7 +108,7 @@
         class:active={activeTab === "sleepers"}
         on:click={() => (activeTab = "sleepers")}
       >
-        🔥 {$t.phase3.tabSleepers}
+        {$t.phase3.tabSleepers}
       </button>
       <button
         type="button"
@@ -123,7 +118,7 @@
         class:active={activeTab === "traps"}
         on:click={() => (activeTab = "traps")}
       >
-        ⚠️ {$t.phase3.tabTraps}
+        {$t.phase3.tabTraps}
       </button>
       <button
         type="button"
@@ -133,12 +128,12 @@
         class:active={activeTab === "clash"}
         on:click={() => (activeTab = "clash")}
       >
-        ⚔️ {$t.phase3.tabClash}
+        {$t.phase3.tabClash}
       </button>
     </div>
   </div>
 
-  <p class="hint-bar">{activeHint}</p>
+  <p class="radar-caption">{activeHint}</p>
 
   {#if errorMsg}
     <div class="err-box" role="alert">
@@ -150,7 +145,7 @@
   {#if loading}
     <div class="skel-list">
       {#each [1, 2, 3, 4] as _}
-        <Skeleton height="118px" />
+        <Skeleton height="132px" />
       {/each}
     </div>
   {:else if activeItems.length === 0}
@@ -163,7 +158,7 @@
           <div class="r-top">
             <span class="rank" class:gold={idx === 0}>#{idx + 1}</span>
             <button type="button" class="hero-btn" on:click={() => openHeroSheet(item.mlid, "stats")}>
-              <HeroAvatar name={item.name} imageKey={item.imageKey} size={42} />
+              <HeroAvatar name={item.name} imageKey={item.imageKey} size={40} />
               <div class="h-meta">
                 <strong>{item.name}</strong>
                 <span>{(item.lanes.map((l) => l.toUpperCase()).join(" / ") || "FLEX")} · {item.rolePrimary.toUpperCase()}</span>
@@ -178,27 +173,45 @@
             </span>
           </div>
 
-          <div class="bars">
-            <div class="b-row">
-              <span class="b-lbl">{cmp.leftLabel}</span>
-              <div class="b-track">
-                <div class="b-fill primary" class:trap={activeTab === "traps"} style={`width:${Math.min(100, cmp.leftPct)}%`}></div>
+          <div class="cmp-list">
+            <div class="cmp-row">
+              <div class="cmp-head">
+                <span class="cmp-src">{cmp.leftLabel}</span>
+                <span class="cmp-metrics">
+                  {$t.phase3.pickBanLbl} <strong>{cmp.leftPct.toFixed(0)}%</strong> · {$t.phase3.wrLbl} <strong>{cmp.leftWr.toFixed(1)}%</strong>
+                </span>
               </div>
-              <span class="b-val">{cmp.leftPct.toFixed(0)}%</span>
+              <div class="b-track">
+                <div
+                  class="b-fill primary"
+                  class:trap={activeTab === "traps"}
+                  class:clash={activeTab === "clash"}
+                  style={`width:${Math.min(100, cmp.leftPct)}%`}
+                ></div>
+              </div>
             </div>
-            <div class="b-row">
-              <span class="b-lbl">{cmp.rightLabel}</span>
+
+            <div class="cmp-row muted">
+              <div class="cmp-head">
+                <span class="cmp-src">{cmp.rightLabel}</span>
+                <span class="cmp-metrics">
+                  {$t.phase3.pickBanLbl} <span>{cmp.rightPct.toFixed(0)}%</span> · {$t.phase3.wrLbl} <span>{cmp.rightWr.toFixed(1)}%</span>
+                </span>
+              </div>
               <div class="b-track">
                 <div class="b-fill muted" style={`width:${Math.min(100, cmp.rightPct)}%`}></div>
               </div>
-              <span class="b-val muted">{cmp.rightPct.toFixed(0)}%</span>
             </div>
           </div>
 
           <div class="r-foot">
-            <span class="wr-mini">
-              P+B WR: <strong>{cmp.leftWr.toFixed(1)}%</strong> vs {cmp.rightWr.toFixed(1)}%
-            </span>
+            <button
+              type="button"
+              class="detail-link"
+              on:click={() => openHeroSheet(item.mlid, "stats")}
+            >
+              {$t.phase3.detailHero}
+            </button>
             <a class="cnt-link" href={`/counter-pick?hero=${item.mlid}`}>
               {$t.phase3.checkCounter} →
             </a>
@@ -224,7 +237,7 @@
     top: 50px;
     z-index: 35;
     display: grid;
-    gap: 9px;
+    gap: 8px;
     margin: 0 -12px;
     padding: 10px 12px 8px;
     background: var(--bg-glass);
@@ -233,53 +246,42 @@
     border-bottom: 1px solid var(--border-subtle);
   }
 
-  .radar-head h1 {
-    font-family: var(--font-display);
-    font-size: 1.35rem;
-    font-weight: 800;
-    color: var(--text-primary);
-  }
-
-  .radar-head p {
-    margin-top: 2px;
-    font-size: 0.74rem;
-    color: var(--text-secondary);
-    line-height: 1.35;
-  }
-
-  .tab-pills {
+  .tab-track {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 5px;
+    gap: 4px;
+    padding: 3px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
   }
 
   .tp-btn {
-    min-height: 34px;
+    min-height: 32px;
     padding: 0 6px;
-    border-radius: 10px;
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-surface);
+    border-radius: 9px;
+    border: 1px solid transparent;
+    background: transparent;
     color: var(--text-secondary);
-    font-size: 0.68rem;
-    font-weight: 800;
+    font-size: 0.72rem;
+    font-weight: 700;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .tp-btn.active {
-    border-color: var(--border-active);
-    background: var(--accent-gold-bg);
+    border-color: rgba(245, 184, 65, 0.35);
+    background: var(--bg-elevated);
     color: var(--accent-gold);
+    font-weight: 800;
   }
 
-  .hint-bar {
-    padding: 9px 11px;
-    border-radius: var(--radius-md);
-    background: var(--bg-surface);
-    border: 1px solid var(--border-subtle);
+  .radar-caption {
+    margin: 0;
+    padding: 0 2px;
     font-size: 0.74rem;
-    line-height: 1.38;
+    line-height: 1.4;
     color: var(--text-secondary);
   }
 
@@ -305,8 +307,7 @@
   }
 
   .r-card.top {
-    border-color: rgba(245, 184, 65, 0.34);
-    background: linear-gradient(155deg, rgba(245, 184, 65, 0.08) 0%, var(--bg-surface) 55%);
+    border-color: rgba(245, 184, 65, 0.3);
   }
 
   .r-top {
@@ -318,10 +319,10 @@
 
   .rank {
     font-family: var(--font-display);
-    font-size: 0.9rem;
+    font-size: 0.88rem;
     font-weight: 800;
     color: var(--text-muted);
-    width: 24px;
+    width: 22px;
     flex-shrink: 0;
   }
 
@@ -366,7 +367,7 @@
   .gap-pill {
     flex-shrink: 0;
     font-family: var(--font-display);
-    font-size: 0.72rem;
+    font-size: 0.68rem;
     font-weight: 800;
     padding: 3px 8px;
     border-radius: 999px;
@@ -385,29 +386,58 @@
     color: var(--accent-gold);
   }
 
-  .bars {
+  .cmp-list {
     display: grid;
-    gap: 6px;
+    gap: 8px;
   }
 
-  .b-row {
+  .cmp-row {
     display: grid;
-    grid-template-columns: 82px minmax(0, 1fr) 34px;
-    align-items: center;
-    gap: 7px;
+    gap: 4px;
   }
 
-  .b-lbl {
-    font-size: 0.64rem;
+  .cmp-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .cmp-src {
+    font-size: 0.68rem;
     font-weight: 700;
-    color: var(--text-secondary);
+    color: var(--text-primary);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
+  .cmp-row.muted .cmp-src {
+    color: var(--text-secondary);
+    font-weight: 600;
+  }
+
+  .cmp-metrics {
+    flex-shrink: 0;
+    font-size: 0.66rem;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cmp-metrics strong {
+    color: var(--text-primary);
+    font-weight: 800;
+  }
+
+  .cmp-row.muted .cmp-metrics span {
+    color: var(--text-secondary);
+    font-weight: 700;
+  }
+
   .b-track {
-    height: 7px;
+    height: 6px;
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.08);
     overflow: hidden;
@@ -426,21 +456,12 @@
     background: linear-gradient(90deg, #f43f5e, #fb7185);
   }
 
+  .b-fill.primary.clash {
+    background: linear-gradient(90deg, #d97706, #f5b841);
+  }
+
   .b-fill.muted {
     background: rgba(148, 163, 184, 0.45);
-  }
-
-  .b-val {
-    font-family: var(--font-display);
-    font-size: 0.72rem;
-    font-weight: 800;
-    text-align: right;
-    color: var(--text-primary);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .b-val.muted {
-    color: var(--text-secondary);
   }
 
   .r-foot {
@@ -448,16 +469,17 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding-top: 2px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-subtle);
   }
 
-  .wr-mini {
-    font-size: 0.68rem;
+  .detail-link {
+    background: transparent;
+    border: none;
+    padding: 0;
+    font-size: 0.72rem;
+    font-weight: 700;
     color: var(--text-secondary);
-  }
-
-  .wr-mini strong {
-    color: var(--text-primary);
   }
 
   .cnt-link {

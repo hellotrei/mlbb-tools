@@ -29,15 +29,15 @@
 
   function categoryLabel(target: DraftBanIntelTarget): string {
     if (target.category === "protect_ally" && target.protectsAllyName) {
-      return `🛡️ ${$t.phase2.catProtect} ${target.protectsAllyName}`;
+      return `${$t.phase2.catProtect} ${target.protectsAllyName}`;
     }
     if (target.category === "break_combo" && target.breaksComboWithName) {
-      return `🔗 ${$t.phase2.catCombo} ${target.breaksComboWithName}`;
+      return `${$t.phase2.catCombo} ${target.breaksComboWithName}`;
     }
     if (target.category === "lane_denial" && target.fillsEnemyLane) {
-      return `🎯 ${$t.phase2.catLane} ${SHORT_LANE[target.fillsEnemyLane] ?? target.fillsEnemyLane.toUpperCase()}`;
+      return `${$t.phase2.catLane} ${SHORT_LANE[target.fillsEnemyLane] ?? target.fillsEnemyLane.toUpperCase()}`;
     }
-    return `🔥 ${$t.phase2.catMeta}`;
+    return $t.phase2.catMeta;
   }
 </script>
 
