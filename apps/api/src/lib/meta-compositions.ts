@@ -218,7 +218,7 @@ export async function getTopMetaCompositions(
 ): Promise<MetaCompositionsResponse> {
   const engineSlug = normalizeEngineSlug(rawEngine);
   const limit = Math.max(1, Math.min(10, Math.floor(rawLimit || 5)));
-  const cacheKey = `meta:compositions:${engineSlug}:${limit}:v1`;
+  const cacheKey = `meta:compositions:${engineSlug}:${limit}:v2`;
 
   const now = Date.now();
   const mem = l1Cache.get(cacheKey);
@@ -251,7 +251,8 @@ export async function getTopMetaCompositions(
       db
         .select({
           mlid: heroRolePool.mlid,
-          lane: heroRolePool.lane
+          lane: heroRolePool.lane,
+          confidence: heroRolePool.confidence
         })
         .from(heroRolePool),
       db
@@ -304,6 +305,9 @@ export async function getTopMetaCompositions(
   }
   for (const rp of rolePoolRows) {
     if (!DRAFT_LANES.includes(rp.lane as DraftLane)) continue;
+    // Strictly official meta lanes (>= 0.9) so synthetic derived rows (e.g. Support->Mid, Fighter->Gold)
+    // never place heroes like Marcel/Angela/Estes in Mid or Sun in Gold.
+    if (toNum(rp.confidence) < 0.9) continue;
     const set = laneEntriesMap.get(rp.mlid) ?? new Set<DraftLane>();
     set.add(rp.lane as DraftLane);
     laneEntriesMap.set(rp.mlid, set);
