@@ -1,22 +1,46 @@
-<script lang="ts">
-  type SidebarIconKey = "hero-tier" | "hero-statistics" | "hero-counter" | "draft-master" | "tournament";
-  const BRAND_TITLE_SRC = "/branding/draft-arena-title.png";
-  const BRAND_MARK_SRC = "/branding/draft-arena-mark.png";
-  const SIDEBAR_ICON_SOURCES: Record<SidebarIconKey, string> = {
-    "hero-tier": "/branding/arena-tier-menu.png",
-    "hero-statistics": "/branding/arena-stats-menu.png",
-    "hero-counter": "/branding/counter-lab-menu.png",
-    "draft-master": "/branding/draft-room-menu.png",
-    tournament: "/branding/tournaments-menu.png"
-  };
+<script context="module" lang="ts">
+  export type NavIconKey =
+    | "home"
+    | "meta"
+    | "hero-tier"
+    | "hero-statistics"
+    | "hero-counter"
+    | "draft-master"
+    | "tournament";
 
-  export let items: Array<{ href: string; label: string; icon?: string; iconKey?: SidebarIconKey }> = [];
+  export type NavItem = {
+    href: string;
+    label: string;
+    iconKey: NavIconKey;
+    matchPrefixes?: string[];
+    featured?: boolean;
+  };
+</script>
+
+<script lang="ts">
+  export let items: NavItem[] = [];
+  export let mobileItems: NavItem[] = [];
   export let currentPath = "/";
 
   let collapsed = false;
+
+  const BRAND_MARK_SRC = "/branding/draft-arena-mark.png";
+
+  function isActive(item: NavItem, path: string): boolean {
+    if (item.href === "/") return path === "/";
+    if (path === item.href) return true;
+    if (item.matchPrefixes?.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) {
+      return true;
+    }
+    return path.startsWith(`${item.href}/`);
+  }
+
+  $: desktopList = items;
+  $: bottomList = mobileItems.length > 0 ? mobileItems : items.slice(0, 5);
 </script>
 
-<aside class="sidebar" class:collapsed>
+<!-- Desktop Collapsible Left Rail (>= 1024px) -->
+<aside class="sidebar" class:collapsed aria-label="Primary navigation">
   <button
     class="collapse-trigger"
     type="button"
@@ -24,161 +48,269 @@
     aria-expanded={!collapsed}
     on:click={() => { collapsed = !collapsed; }}
   >
-    {collapsed ? "»" : "«"}
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      {#if collapsed}
+        <polyline points="9 18 15 12 9 6" />
+      {:else}
+        <polyline points="15 18 9 12 15 6" />
+      {/if}
+    </svg>
   </button>
-  <div class="brand-row">
-    <div class="brand-wrap">
-      <div class="brand">
-        <a class="brand-home-link" href="/" aria-label="Go to landing page">
-          <img class="brand-logo brand-logo--desktop" src={collapsed ? BRAND_MARK_SRC : BRAND_TITLE_SRC} alt="Draft Arena" />
-          <img class="brand-logo brand-logo--mobile" src={BRAND_MARK_SRC} alt="" />
-        </a>
-      </div>
-    </div>
-  </div>
-  <nav>
-    {#each items as item}
-      <a href={item.href} class:active={currentPath === item.href} title={item.label}>
-        {#if item.iconKey}
-          <span class="nav-icon" aria-hidden="true">
-            <img class="nav-icon-img" src={SIDEBAR_ICON_SOURCES[item.iconKey]} alt="" loading="lazy" decoding="async" />
-          </span>
-        {:else}
-          <span class="nav-icon" aria-hidden="true">{item.icon ?? "•"}</span>
+
+  <a class="brand-link" href="/" aria-label="DraftArenaX Home">
+    <img class="brand-mark" src={BRAND_MARK_SRC} alt="DraftArenaX" />
+    {#if !collapsed}
+      <span class="brand-wordmark">DRAFTARENA<span class="brand-x">X</span></span>
+    {/if}
+  </a>
+
+  <nav class="desktop-nav">
+    {#each desktopList as item}
+      {@const active = isActive(item, currentPath)}
+      <a
+        href={item.href}
+        class="desktop-link"
+        class:active
+        class:featured={item.featured}
+        title={item.label}
+        aria-current={active ? "page" : undefined}
+      >
+        <span class="nav-svg" aria-hidden="true">
+          {#if item.iconKey === "home"}
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />
+            </svg>
+          {:else if item.iconKey === "meta" || item.iconKey === "hero-tier"}
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14 2 9.27l7.1-1.01z" />
+            </svg>
+          {:else if item.iconKey === "hero-statistics"}
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="18" y1="20" x2="18" y2="10" />
+              <line x1="12" y1="20" x2="12" y2="4" />
+              <line x1="6" y1="20" x2="6" y2="14" />
+            </svg>
+          {:else if item.iconKey === "hero-counter"}
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              <path d="M9 12l2 2 4-4" />
+            </svg>
+          {:else if item.iconKey === "draft-master"}
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 2 7 12 12 22 7 12 2" />
+              <polyline points="2 17 12 22 22 17" />
+              <polyline points="2 12 12 17 22 12" />
+            </svg>
+          {:else}
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6" />
+              <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18" />
+              <path d="M4 22h16" />
+              <path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22" />
+              <path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22" />
+              <path d="M18 2H6v7a6 6 0 0 0 12 0V2z" />
+            </svg>
+          {/if}
+        </span>
+        {#if !collapsed}
+          <span class="nav-label">{item.label}</span>
         {/if}
-        <span class="nav-label">{item.label}</span>
       </a>
     {/each}
   </nav>
 
+  {#if !collapsed}
+    <div class="desktop-footer">
+      <slot name="footer" />
+    </div>
+  {/if}
 </aside>
 
+<!-- Mobile Thumb-Zone Bottom Navigation (< 1024px) -->
+<nav class="bottom-nav" aria-label="Bottom navigation">
+  {#each bottomList as item}
+    {@const active = isActive(item, currentPath)}
+    <a
+      href={item.href}
+      class="bottom-link"
+      class:active
+      class:featured={item.featured}
+      aria-current={active ? "page" : undefined}
+    >
+      <span class="bottom-icon-wrap" aria-hidden="true">
+        {#if item.iconKey === "home"}
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={active ? "2.4" : "1.9"} stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />
+          </svg>
+        {:else if item.iconKey === "meta" || item.iconKey === "hero-tier"}
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={active ? "2.4" : "1.9"} stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14 2 9.27l7.1-1.01z" />
+          </svg>
+        {:else if item.iconKey === "hero-counter"}
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={active ? "2.4" : "1.9"} stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            <path d="M9 12l2 2 4-4" />
+          </svg>
+        {:else if item.iconKey === "draft-master"}
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={active ? "2.4" : "2"} stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 2 2 7 12 12 22 7 12 2" />
+            <polyline points="2 17 12 22 22 17" />
+            <polyline points="2 12 12 17 22 12" />
+          </svg>
+        {:else}
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={active ? "2.4" : "1.9"} stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6" />
+            <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18" />
+            <path d="M4 22h16" />
+            <path d="M18 2H6v7a6 6 0 0 0 12 0V2z" />
+          </svg>
+        {/if}
+      </span>
+      <span class="bottom-label">{item.label}</span>
+    </a>
+  {/each}
+</nav>
+
 <style>
+  /* ── Desktop Sidebar ── */
   .sidebar {
     display: flex;
     flex-direction: column;
-    width: 260px;
-    padding: 24px 18px;
-    border-right: 1px solid var(--border);
-    background: rgba(2, 7, 18, 0.84);
-    backdrop-filter: blur(6px);
+    width: 236px;
+    padding: 18px 14px;
+    border-right: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
     position: sticky;
     top: 0;
     align-self: start;
     height: 100vh;
+    z-index: 40;
     transition: width 180ms ease, padding 180ms ease;
+    flex-shrink: 0;
   }
 
   .sidebar.collapsed {
-    width: 84px;
-    padding-left: 12px;
-    padding-right: 12px;
-  }
-
-  .brand {
-    display: flex;
-    align-items: center;
-    min-width: 0;
-  }
-
-  .brand-home-link {
-    display: inline-flex;
-    text-decoration: none;
-  }
-
-  .brand-logo {
-    display: block;
-    width: 168px;
-    max-width: 100%;
-    height: 52px;
-    object-fit: contain;
-    object-position: left center;
-    filter: drop-shadow(0 1px 5px rgba(0, 201, 255, 0.24));
-  }
-
-  .brand-logo--mobile {
-    display: none;
-  }
-
-  .brand-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 20px;
-    position: relative;
-  }
-
-  .brand-wrap {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    width: 100%;
-    min-width: 0;
+    width: 72px;
+    padding: 18px 10px;
   }
 
   .collapse-trigger {
     position: absolute;
-    right: -15px;
-    top: 50%;
-    transform: translateY(-50%);
-    width: 30px;
-    min-height: 40px;
-    border: 1px solid rgba(0, 229, 255, 0.18);
-    border-radius: 10px;
-    background: rgba(6, 23, 46, 0.85);
-    color: var(--text);
+    right: -13px;
+    top: 28px;
+    width: 26px;
+    height: 26px;
+    border-radius: 999px;
+    border: 1px solid var(--border-default);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    padding: 0;
     cursor: pointer;
-    flex-shrink: 0;
     z-index: 10;
-    transition: border-color 160ms ease, background 160ms ease;
   }
 
   .collapse-trigger:hover {
-    border-color: rgba(0, 229, 255, 0.45);
-    background: rgba(0, 71, 199, 0.3);
+    color: var(--text-primary);
+    border-color: var(--border-active);
   }
 
-  nav {
-    display: grid;
-    gap: 8px;
-    margin-bottom: 16px;
-  }
-
-  nav a {
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    color: var(--muted);
+  .brand-link {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 10px 12px;
-    transition: all 180ms ease-out;
-    min-height: 42px;
-    overflow: hidden;
+    padding: 6px 8px 18px;
+    min-width: 0;
+    text-decoration: none;
   }
 
-  .nav-icon {
-    width: 22px;
-    height: 22px;
-    min-width: 22px;
+  .sidebar.collapsed .brand-link {
+    justify-content: center;
+    padding: 6px 0 18px;
+  }
+
+  .brand-mark {
+    width: 30px;
+    height: 30px;
+    object-fit: contain;
+    flex-shrink: 0;
+  }
+
+  .brand-wordmark {
+    font-family: var(--font-display);
+    font-size: 1.38rem;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    color: var(--text-primary);
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  .brand-x {
+    color: var(--accent-gold);
+  }
+
+  .desktop-nav {
+    display: grid;
+    gap: 4px;
+    flex: 1;
+    align-content: start;
+  }
+
+  .desktop-link {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    font-size: 0.88rem;
+    font-weight: 600;
+    border: 1px solid transparent;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+    text-decoration: none;
+  }
+
+  .sidebar.collapsed .desktop-link {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .desktop-link:hover {
+    color: var(--text-primary);
+    background: var(--bg-elevated);
+  }
+
+  .desktop-link.active {
+    color: var(--text-primary);
+    background: var(--accent-gold-bg);
+    border-color: rgba(245, 184, 65, 0.25);
+  }
+
+  .desktop-link.active::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 9px;
+    bottom: 9px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--accent-gold);
+  }
+
+  .desktop-link.active .nav-svg {
+    color: var(--accent-gold);
+  }
+
+  .nav-svg {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 1rem;
-    line-height: 1;
-  }
-
-  .nav-icon-img {
-    width: 22px;
-    height: 22px;
-    object-fit: contain;
-    display: block;
-    filter: drop-shadow(0 0 6px rgba(0, 200, 255, 0.28));
+    flex-shrink: 0;
   }
 
   .nav-label {
@@ -187,146 +319,93 @@
     text-overflow: ellipsis;
   }
 
-  .sidebar.collapsed nav a {
-    justify-content: center;
-    padding-left: 8px;
-    padding-right: 8px;
+  .desktop-footer {
+    margin-top: auto;
+    padding-top: 14px;
+    border-top: 1px solid var(--border-subtle);
   }
 
-  .sidebar.collapsed .nav-label {
-    font-size: 0;
-    line-height: 0;
+  /* ── Mobile Bottom Nav ── */
+  .bottom-nav {
+    display: none;
   }
 
-  .sidebar.collapsed .brand-logo {
-    width: 32px;
-    height: 32px;
-    object-position: center;
-  }
-
-  nav a:hover,
-  nav a.active {
-    color: var(--text);
-    border-color: rgba(0, 229, 255, 0.3);
-    background: rgba(0, 71, 199, 0.25);
-  }
-
-  .sidebar.collapsed .brand-wrap {
-    position: relative;
-    justify-content: center;
-  }
-
-  .sidebar.collapsed .brand {
-    justify-content: center;
-    width: 100%;
-    overflow: visible;
-  }
-
-  .sidebar.collapsed .brand-home-link {
-    width: 38px;
-    height: 38px;
-    align-items: center;
-    justify-content: center;
-    border-radius: 10px;
-    background: rgba(6, 23, 46, 0.28);
-    border: 1px solid rgba(0, 229, 255, 0.2);
-    overflow: visible;
-  }
-
-  @media (max-width: 960px) {
+  @media (max-width: 1023px) {
     .sidebar {
-      width: 100%;
-      height: auto;
-      position: sticky;
-      top: 0;
-      border-right: none;
-      border-bottom: 1px solid var(--border);
-      padding: 10px 16px;
-      z-index: 50;
-      overflow: visible;
-    }
-
-    .sidebar.collapsed {
-      width: 100%;
-      padding: 10px 16px;
-    }
-
-    .brand-row {
-      margin-bottom: 0;
-    }
-
-    .brand-logo--desktop {
       display: none;
     }
 
-    .brand-logo--mobile {
-      display: block;
-      width: 36px;
-      height: 36px;
-      object-fit: contain;
-      object-position: left center;
-    }
-
-    .collapse-trigger {
-      display: none;
-    }
-
-    nav {
+    .bottom-nav {
       position: fixed;
       bottom: 0;
       left: 0;
       right: 0;
-      z-index: 100;
+      z-index: 90;
       display: grid;
-      grid-template-columns: repeat(5, 1fr);
-      gap: 0;
-      padding: 0 0 env(safe-area-inset-bottom);
-      margin: 0;
-      background: rgba(2, 7, 18, 0.96);
-      backdrop-filter: blur(10px);
-      border-top: 1px solid rgba(0, 229, 255, 0.15);
-      overflow: hidden;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
+      min-height: calc(60px + env(safe-area-inset-bottom));
+      background: var(--bg-glass);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-top: 1px solid var(--border-subtle);
     }
 
-    nav a {
+    .bottom-link {
+      display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
       gap: 3px;
       min-width: 0;
-      padding: 8px 2px 6px;
-      text-align: center;
-      height: 60px;
-      border-radius: 0;
-      border: none;
-      border-top: 2px solid transparent;
+      min-height: 52px;
+      padding: 4px 2px;
+      color: var(--text-muted);
+      text-decoration: none;
+      border-radius: 10px;
+      transition: color 140ms ease, background-color 140ms ease;
+      position: relative;
     }
 
-    nav a:hover,
-    nav a.active {
-      border-color: transparent;
-      border-top-color: rgba(0, 229, 255, 0.7);
-      background: rgba(0, 71, 199, 0.2);
+    .bottom-link.active {
+      color: var(--accent-gold);
     }
 
-    .nav-icon,
-    .nav-icon-img {
-      width: 20px;
-      height: 20px;
-      min-width: 20px;
+    .bottom-icon-wrap {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 40px;
+      height: 28px;
+      border-radius: 999px;
+      transition: background-color 150ms ease, transform 150ms ease;
     }
 
-    .nav-label {
+    .bottom-link.active .bottom-icon-wrap {
+      background: var(--accent-gold-bg);
+    }
+
+    .bottom-link.featured .bottom-icon-wrap {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-default);
+      color: var(--text-primary);
+    }
+
+    .bottom-link.featured.active .bottom-icon-wrap {
+      background: var(--accent-gold);
+      border-color: var(--accent-gold);
+      color: #0B0D12;
+      box-shadow: 0 4px 14px rgba(245, 184, 65, 0.3);
+    }
+
+    .bottom-label {
+      font-size: 0.65rem;
+      font-weight: 700;
+      line-height: 1.1;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      line-height: 1;
-      font-size: 0.62rem;
-    }
-
-    .sidebar.collapsed .nav-label {
-      font-size: 0.62rem;
-      line-height: 1;
+      max-width: 100%;
     }
   }
 </style>

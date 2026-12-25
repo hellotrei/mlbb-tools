@@ -1,45 +1,56 @@
 @import "./palette.css";
 
 :root {
-  /* Backgrounds */
-  --bg:              var(--p-bg);
-  --bg-overlay:      none;
+  /* Fonts */
+  --font-sans:    "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Barlow Condensed", "Plus Jakarta Sans", sans-serif;
 
-  /* Surfaces use deep black for flat dark mode */
-  --surface:          var(--p-bg);
-  --surface-elevated: var(--p-bg);
+  /* Legacy Semantic Aliases */
+  --bg:               var(--bg-canvas);
+  --bg-overlay:       none;
+  --surface:          var(--bg-surface);
+  --surface-elevated: var(--bg-elevated);
+  --border:           var(--border-default);
+  --text:             var(--text-primary);
+  --muted:            var(--text-secondary);
+  --accent-cyan:      var(--accent-gold);
+  --accent-blue:      var(--accent-cobalt);
+  --accent-ice:       var(--accent-emerald);
+  --accent-royal:     var(--bg-elevated);
 
-  /* Borders use electric/neon accents */
-  --border: rgba(0, 229, 255, 0.36);
-
-  /* Typography */
-  --text:  var(--p-text);
-  --muted: #6ea8c4;
-
-  /* Accents */
-  --accent-cyan:  var(--p-cyan);
-  --accent-blue:  var(--p-blue);
-  --accent-ice:   var(--p-ice);
-  --accent-royal: var(--p-royal);
-
-  /* Glow */
-  --glow-strength: 0.32;
+  /* Glow & Shadows */
+  --glow-strength: 0.18;
+  --shadow-soft:   0 8px 24px rgba(0, 0, 0, 0.38);
+  --shadow-sheet:  0 -10px 38px rgba(0, 0, 0, 0.62);
 
   /* Radii */
-  --radius-sm: 11px;
-  --radius-md: 16px;
-  --radius-lg: 22px;
+  --radius-xs:   6px;
+  --radius-sm:   10px;
+  --radius-md:   14px;
+  --radius-lg:   20px;
+  --radius-pill: 9999px;
 
-  /* Shadows */
-  --shadow-soft: 0 8px 28px rgba(0, 0, 0, 0.3);
+  /* Spacing Scale (4px base) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
 }
 
+html,
 body {
   margin: 0;
-  min-height: 100vh;
-  background: var(--bg);
-  color: var(--text);
-  font-family: "Space Grotesk", "Manrope", "Inter", sans-serif;
+  padding: 0;
+  min-height: 100%;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
 }
 
 * {
@@ -49,4 +60,21 @@ body {
 a {
   color: inherit;
   text-decoration: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.display-num {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
 }

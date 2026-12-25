@@ -49,14 +49,11 @@ import {
 } from "@mlbb/db";
 import { cacheGet, cacheDel, cachePing, cacheSet, closeCache } from "./lib/cache";
 import { invalidateConsensusPriorCache, loadConsensusPrior } from "./lib/consensus-prior";
+import { getTopMetaCompositions } from "./lib/meta-compositions";
 import { stableHash } from "./lib/hash";
-import { analyzeM7Draft, getM7HeroCounters, getM7HeroList, getM7HeroProfile, getM7PostmatchIntelligence, getM7Status, matchupM7Draft } from "./lib/m7-engine";
-import { analyzeMplIdDraft, getMplIdHeroCounters, getMplIdHeroList, getMplIdHeroProfile, getMplIdPostmatchIntelligence, getMplIdStatus, matchupMplIdDraft } from "./lib/mpl-id-engine";
 import { analyzeMplIdS18Draft, getMplIdS18HeroCounters, getMplIdS18HeroList, getMplIdS18HeroProfile, getMplIdS18PostmatchIntelligence, getMplIdS18Status, matchupMplIdS18Draft } from "./lib/mpl-id-s18-engine";
-import { analyzeMplPhDraft, getMplPhHeroCounters, getMplPhHeroList, getMplPhHeroProfile, getMplPhPostmatchIntelligence, getMplPhStatus, matchupMplPhDraft } from "./lib/mpl-ph-engine";
 import { analyzeMplPhS18Draft, getMplPhS18HeroCounters, getMplPhS18HeroList, getMplPhS18HeroProfile, getMplPhS18PostmatchIntelligence, getMplPhS18Status, matchupMplPhS18Draft } from "./lib/mpl-ph-s18-engine";
 import { analyzeCommunityDraft, getCommunityHeroCounters, getCommunityHeroList, getCommunityHeroProfile, getCommunityPostmatchIntelligence, getCommunityStatus, matchupCommunityDraft } from "./lib/community-engine-wrapper";
-import { analyzeMsc2026Draft, getMsc2026HeroCounters, getMsc2026HeroList, getMsc2026HeroProfile, getMsc2026PostmatchIntelligence, getMsc2026Status, matchupMsc2026Draft } from "./lib/msc-2026-engine";
 import { analyzeMct2026Draft, getMct2026HeroCounters, getMct2026HeroList, getMct2026HeroProfile, getMct2026PostmatchIntelligence, getMct2026Status, matchupMct2026Draft } from "./lib/mct-2026-engine";
 import { fetchCommunityCounterScores } from "./lib/supabase-counters";
 import {
@@ -73,13 +70,13 @@ const VOTE_PRIOR_MAX = 8;
 
 interface VotePair { heroMlid: number; counterMlid: number; }
 
-type TournamentHeroProfile = Awaited<ReturnType<typeof getM7HeroProfile>>;
-type TournamentHeroListResult = Awaited<ReturnType<typeof getM7HeroList>>;
-type TournamentHeroCountersResult = Awaited<ReturnType<typeof getM7HeroCounters>>;
-type TournamentAnalyzeResult = Awaited<ReturnType<typeof analyzeM7Draft>>;
-type TournamentMatchupResult = Awaited<ReturnType<typeof matchupM7Draft>>;
-type TournamentStatusResult = Awaited<ReturnType<typeof getM7Status>>;
-type TournamentPostmatchResult = Awaited<ReturnType<typeof getM7PostmatchIntelligence>>;
+type TournamentHeroProfile = Awaited<ReturnType<typeof getMct2026HeroProfile>>;
+type TournamentHeroListResult = Awaited<ReturnType<typeof getMct2026HeroList>>;
+type TournamentHeroCountersResult = Awaited<ReturnType<typeof getMct2026HeroCounters>>;
+type TournamentAnalyzeResult = Awaited<ReturnType<typeof analyzeMct2026Draft>>;
+type TournamentMatchupResult = Awaited<ReturnType<typeof matchupMct2026Draft>>;
+type TournamentStatusResult = Awaited<ReturnType<typeof getMct2026Status>>;
+type TournamentPostmatchResult = Awaited<ReturnType<typeof getMct2026PostmatchIntelligence>>;
 
 type TournamentRouteRegistration = {
   slug: string;
@@ -14876,6 +14873,17 @@ app.post("/draft/feedback", zValidator("json", draftFeedbackSchema), async (c) =
   });
 });
 
+app.get("/draft/meta-compositions", async (c) => {
+  const rawEngine = (c.req.query("engine") ?? "community").trim().toLowerCase().replace(/_/g, "-");
+  const allowed = new Set(["community", "mct-2026", "mpl-id-s18", "mpl-ph-s18"]);
+  const engine = allowed.has(rawEngine) ? rawEngine : "community";
+  const rawLimit = Number(c.req.query("limit") ?? 5);
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(10, Math.floor(rawLimit))) : 5;
+  const payload = await getTopMetaCompositions(engine, limit);
+  c.header("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
+  return c.json(payload);
+});
+
 app.get("/draft/meta-snapshot", async (c) => {
   const rankScope = c.req.query("rank") ?? c.req.query("rankScope") ?? "mythic_glory";
   const timeframe = c.req.query("timeframe") ?? "7d";
@@ -16385,42 +16393,7 @@ app.post("/draft/matchup", zValidator("json", draftMatchupBodySchema), async (c)
   return c.json(response);
 });
 
-registerTournamentRoutes({
-  slug: "m7",
-  label: "M7",
-  getStatus: getM7Status,
-  getHeroList: getM7HeroList,
-  getHeroCounters: getM7HeroCounters,
-  getHeroProfile: getM7HeroProfile,
-  analyzeDraft: analyzeM7Draft,
-  matchupDraft: matchupM7Draft,
-  getPostmatchIntelligence: getM7PostmatchIntelligence
-});
-
-registerTournamentRoutes({
-  slug: "mpl-ph",
-  label: "MPL PH",
-  getStatus: getMplPhStatus,
-  getHeroList: getMplPhHeroList,
-  getHeroCounters: getMplPhHeroCounters,
-  getHeroProfile: getMplPhHeroProfile,
-  analyzeDraft: analyzeMplPhDraft,
-  matchupDraft: matchupMplPhDraft,
-  getPostmatchIntelligence: getMplPhPostmatchIntelligence
-});
-
-registerTournamentRoutes({
-  slug: "mpl-id",
-  label: "MPL ID",
-  getStatus: getMplIdStatus,
-  getHeroList: getMplIdHeroList,
-  getHeroCounters: getMplIdHeroCounters,
-  getHeroProfile: getMplIdHeroProfile,
-  analyzeDraft: analyzeMplIdDraft,
-  matchupDraft: matchupMplIdDraft,
-  getPostmatchIntelligence: getMplIdPostmatchIntelligence
-});
-
+// Active Data Source Engine routes: strictly 1 pinned community source + 3 latest tournaments.
 registerTournamentRoutes({
   slug: "mpl-id-s18",
   label: "MPL ID S18",
@@ -16458,18 +16431,6 @@ registerTournamentRoutes({
 });
 
 registerTournamentRoutes({
-  slug: "msc-2026",
-  label: "MSC 2026",
-  getStatus: getMsc2026Status,
-  getHeroList: getMsc2026HeroList,
-  getHeroCounters: getMsc2026HeroCounters,
-  getHeroProfile: getMsc2026HeroProfile,
-  analyzeDraft: analyzeMsc2026Draft,
-  matchupDraft: matchupMsc2026Draft,
-  getPostmatchIntelligence: getMsc2026PostmatchIntelligence
-});
-
-registerTournamentRoutes({
   slug: "mct-2026",
   label: "MCT SEA 2026",
   getStatus: getMct2026Status,
@@ -16479,6 +16440,152 @@ registerTournamentRoutes({
   analyzeDraft: analyzeMct2026Draft,
   matchupDraft: matchupMct2026Draft,
   getPostmatchIntelligence: getMct2026PostmatchIntelligence
+});
+
+app.get("/draft/active-snapshot", async (c) => {
+  const cacheKey = "active_analytics_snapshot:v1";
+  const cached = await cacheGet<Record<string, unknown>>(cacheKey);
+  if (cached) {
+    return c.json(cached);
+  }
+
+  const [mctStatus, mplIdS18Status, mplPhS18Status, mctHeroes, mplIdS18Heroes, mplPhS18Heroes, prior] = await Promise.all([
+    getMct2026Status(),
+    getMplIdS18Status(),
+    getMplPhS18Status(),
+    getMct2026HeroList(),
+    getMplIdS18HeroList(),
+    getMplPhS18HeroList(),
+    loadConsensusPrior()
+  ]);
+
+  const related_tournaments = [
+    {
+      slug: "mct-2026",
+      engineId: "mct_2026",
+      label: "MCT SEA 2026",
+      startDate: "2026-12-09",
+      endDate: "2026-12-13",
+      totalMaps: mctStatus.totalMaps,
+      readiness: mctStatus.readiness
+    },
+    {
+      slug: "mpl-id-s18",
+      engineId: "mpl_id_s18",
+      label: "MPL ID Season 18",
+      startDate: "2026-08-14",
+      endDate: "2026-11-08",
+      totalMaps: mplIdS18Status.totalMaps,
+      readiness: mplIdS18Status.readiness
+    },
+    {
+      slug: "mpl-ph-s18",
+      engineId: "mpl_ph_s18",
+      label: "MPL PH Season 18",
+      startDate: "2026-08-21",
+      endDate: "2026-10-25",
+      totalMaps: mplPhS18Status.totalMaps,
+      readiness: mplPhS18Status.readiness
+    }
+  ];
+
+  const totalActiveMaps = related_tournaments.reduce((sum, t) => sum + (t.totalMaps || 0), 0);
+  const heroMap = new Map<number, { mlid: number; name: string; picks: number; bans: number; wins: number; scoreSum: number; count: number; tier: string }>();
+
+  for (const list of [mctHeroes.heroes, mplIdS18Heroes.heroes, mplPhS18Heroes.heroes]) {
+    for (const row of list) {
+      const mlid = row.hero.mlid;
+      const prev = heroMap.get(mlid) ?? {
+        mlid,
+        name: row.hero.name,
+        picks: 0,
+        bans: 0,
+        wins: 0,
+        scoreSum: 0,
+        count: 0,
+        tier: row.tier
+      };
+      prev.picks += row.picks;
+      prev.bans += row.bans;
+      prev.wins += row.wins;
+      prev.scoreSum += row.score;
+      prev.count += 1;
+      heroMap.set(mlid, prev);
+    }
+  }
+
+  const heroNameByMlid = new Map<number, string>(Array.from(heroMap.values()).map((h) => [h.mlid, h.name]));
+
+  const hero_meta = Array.from(heroMap.values())
+    .sort((a, b) => (b.picks + b.bans) - (a.picks + a.bans))
+    .slice(0, 30)
+    .map((h) => ({
+      mlid: h.mlid,
+      name: h.name,
+      picks: h.picks,
+      bans: h.bans,
+      wins: h.wins,
+      winRate: h.picks > 0 ? Number(((h.wins / h.picks) * 100).toFixed(2)) : 0,
+      pickRate: totalActiveMaps > 0 ? Number(((h.picks / totalActiveMaps) * 100).toFixed(2)) : 0,
+      banRate: totalActiveMaps > 0 ? Number(((h.bans / totalActiveMaps) * 100).toFixed(2)) : 0,
+      tier: h.tier
+    }));
+
+  const hero_counters = Array.from(prior.proCounters.entries())
+    .filter(([, v]) => v.matches >= 3)
+    .sort((a, b) => b[1].score - a[1].score || b[1].matches - a[1].matches)
+    .slice(0, 30)
+    .map(([key, v]) => {
+      const [candidateStr, enemyStr] = key.split(":");
+      const candidateMlid = Number(candidateStr);
+      const enemyMlid = Number(enemyStr);
+      return {
+        candidateMlid,
+        candidateName: heroNameByMlid.get(candidateMlid) ?? String(candidateMlid),
+        enemyMlid,
+        enemyName: heroNameByMlid.get(enemyMlid) ?? String(enemyMlid),
+        matches: v.matches,
+        wins: v.wins,
+        score: v.score
+      };
+    });
+
+  const hero_compositions = Array.from(prior.proSynergies.entries())
+    .filter(([, v]) => v.matches >= 4)
+    .sort((a, b) => b[1].score - a[1].score || b[1].matches - a[1].matches)
+    .slice(0, 20)
+    .map(([key, v]) => {
+      const [aStr, bStr] = key.split(":");
+      const heroA = Number(aStr);
+      const heroB = Number(bStr);
+      return {
+        heroA,
+        heroAName: heroNameByMlid.get(heroA) ?? String(heroA),
+        heroB,
+        heroBName: heroNameByMlid.get(heroB) ?? String(heroB),
+        matches: v.matches,
+        wins: v.wins,
+        score: v.score
+      };
+    });
+
+  const snapshot = {
+    patch: "2.2.23a",
+    policy: {
+      max_community: 1,
+      max_tournaments: 3,
+      eviction_mode: "HARD_DELETE_AFTER_ROLLUP"
+    },
+    active_sources: ["community", "mct_2026", "mpl_id_s18", "mpl_ph_s18"],
+    related_tournaments,
+    hero_meta,
+    hero_counters,
+    hero_compositions,
+    generated_at: new Date().toISOString()
+  };
+
+  await cacheSet(cacheKey, snapshot, 300);
+  return c.json(snapshot);
 });
 
 export default app;
@@ -16518,15 +16625,12 @@ if (process.env.API_EMBEDDED_SERVER !== "0") {
     setTimeout(() => {
       const t0 = Date.now();
       void Promise.allSettled([
-        getMplIdHeroList(),
         getMplIdS18HeroList(),
-        getMplPhHeroList(),
         getMplPhS18HeroList(),
-        getM7HeroList(),
-        getMsc2026HeroList(),
         getMct2026HeroList(),
         getCommunityHeroList(),
-        loadConsensusPrior()
+        loadConsensusPrior(),
+        getTopMetaCompositions("community", 5)
       ]).then((results) => {
         const okCount = results.filter((r) => r.status === "fulfilled").length;
         console.info(`[api] engines pre-warmed (${okCount}/${results.length}) in ${Date.now() - t0}ms`);

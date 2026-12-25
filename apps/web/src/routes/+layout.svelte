@@ -1,41 +1,87 @@
 <script lang="ts">
   import "../app.css";
   import { onMount } from "svelte";
-  import { goto } from "$app/navigation";
   import { Sidebar } from "@mlbb/ui";
   import { page } from "$app/stores";
   import { apiUrl } from "$lib/api";
-  import { TOURNAMENT_ENGINE_LIST, tournamentEngineStatusTag, type TournamentEngineId } from "$lib/tournament-engines";
+  import { hydrateComfortPool } from "$lib/comfort-pool";
+  import { hydrateClientLocale, initLocale, locale, setLocale, t } from "$lib/i18n";
+  import { TOURNAMENT_ENGINE_LIST, tournamentEngineConfig, type TournamentEngineId } from "$lib/tournament-engines";
   import {
     engine,
     communityStatus,
-    m7Status,
-    mplIdStatus,
-    mplPhStatus,
-    msc2026Status,
     mplIdS18Status,
     mplPhS18Status,
     mct2026Status,
     resolveTournamentEngineStatus
   } from "$lib/stores/engine";
+  import { ensureMoversLoaded } from "$lib/stores/movers";
+  import TopBar from "$lib/components/TopBar.svelte";
+  import EnginePickerSheet from "$lib/components/EnginePickerSheet.svelte";
+  import HeroIntelSheet from "$lib/components/HeroIntelSheet.svelte";
+
+  type LayoutHero = {
+    mlid: number;
+    name: string;
+    rolePrimary: string;
+    roleSecondary?: string | null;
+    lanes: string[];
+    imageKey: string;
+  };
+
+  export let data: {
+    locale?: "id" | "en";
+    heroes?: LayoutHero[];
+  };
+
+  // Initialize locale immediately so SSR & hydration match cleanly.
+  initLocale(data?.locale ?? "id");
 
   const STATUS_REFRESH_MS = 60_000;
+  let engineSheetOpen = false;
 
-  const items = [
-    { href: "/hero-tier", label: "Arena Tier", iconKey: "hero-tier" },
-    { href: "/hero-statistics", label: "Arena Stats", iconKey: "hero-statistics" },
-    { href: "/counter-pick", label: "Counter Lab", iconKey: "hero-counter" },
-    { href: "/draft-master", label: "Draft Room", iconKey: "draft-master" },
-    { href: "/tournaments", label: "Tournaments", iconKey: "tournament" }
+  $: desktopItems = [
+    { href: "/", label: $t.nav.home, iconKey: "home" as const },
+    { href: "/hero-tier", label: $t.nav.tier, iconKey: "hero-tier" as const },
+    { href: "/hero-statistics", label: $t.nav.stats, iconKey: "hero-statistics" as const },
+    { href: "/counter-pick", label: $t.nav.counter, iconKey: "hero-counter" as const },
+    { href: "/draft-master", label: $t.nav.draft, iconKey: "draft-master" as const, featured: true },
+    {
+      href: "/tournaments",
+      label: $t.nav.tournaments,
+      iconKey: "tournament" as const,
+      matchPrefixes: ["/tournaments", "/tournament-intelligence"]
+    }
   ];
+
+  $: mobileItems = [
+    { href: "/", label: $t.nav.home, iconKey: "home" as const },
+    {
+      href: "/hero-tier",
+      label: $t.nav.meta,
+      iconKey: "meta" as const,
+      matchPrefixes: ["/hero-tier", "/hero-statistics"]
+    },
+    {
+      href: "/draft-master",
+      label: "Draft",
+      iconKey: "draft-master" as const,
+      featured: true
+    },
+    { href: "/counter-pick", label: "Counter", iconKey: "hero-counter" as const },
+    {
+      href: "/tournaments",
+      label: $t.nav.tournaments,
+      iconKey: "tournament" as const,
+      matchPrefixes: ["/tournaments", "/tournament-intelligence"]
+    }
+  ];
+
+  $: activeEngineLabel = tournamentEngineConfig($engine)?.shortLabel ?? "Ranked";
 
   const setStatusForEngine = (id: TournamentEngineId, payload: unknown, fallbackReason: string) => {
     const resolved = resolveTournamentEngineStatus(payload, fallbackReason);
     if (id === "community") communityStatus.set(resolved);
-    else if (id === "m7") m7Status.set(resolved);
-    else if (id === "mpl_id") mplIdStatus.set(resolved);
-    else if (id === "mpl_ph") mplPhStatus.set(resolved);
-    else if (id === "msc_2026") msc2026Status.set(resolved);
     else if (id === "mpl_id_s18") mplIdS18Status.set(resolved);
     else if (id === "mpl_ph_s18") mplPhS18Status.set(resolved);
     else if (id === "mct_2026") mct2026Status.set(resolved);
@@ -56,7 +102,6 @@
 
   function refreshTournamentStatuses() {
     if (statusRefreshPromise) return statusRefreshPromise;
-
     statusRefreshPromise = Promise.all(
       TOURNAMENT_ENGINE_LIST.map((config) =>
         fetchTournamentStatus(config.id, config.statusPath, config.shortLabel)
@@ -66,12 +111,14 @@
       .finally(() => {
         statusRefreshPromise = null;
       });
-
     return statusRefreshPromise;
   }
 
   onMount(() => {
+    hydrateClientLocale(data?.locale ?? "id");
+    hydrateComfortPool();
     void refreshTournamentStatuses();
+    void ensureMoversLoaded();
 
     const handleVisibilityRefresh = () => {
       if (document.visibilityState === "hidden") return;
@@ -92,73 +139,61 @@
       document.removeEventListener("visibilitychange", handleVisibilityRefresh);
     };
   });
-
-  $: tournamentStatusMap = {
-    community: $communityStatus,
-    m7: $m7Status,
-    mpl_id: $mplIdStatus,
-    mpl_ph: $mplPhStatus,
-    msc_2026: $msc2026Status,
-    mpl_id_s18: $mplIdS18Status,
-    mpl_ph_s18: $mplPhS18Status,
-    mct_2026: $mct2026Status
-  };
-
-  function isSelectableTournamentStatus(status: { state: string }) {
-    return status.state === "available" || status.state === "limited";
-  }
-
-  $: engineOptions = [
-    { value: "community", longLabel: "Community", shortLabel: "C", selectable: true },
-    ...TOURNAMENT_ENGINE_LIST
-      .filter((config) => config.id !== "community")
-      .map((config) => {
-        const status = tournamentStatusMap[config.id];
-        const tag = status ? tournamentEngineStatusTag(status) : "Loading";
-        return {
-          value: config.id,
-          longLabel: `${config.label} (${tag})`,
-          shortLabel: `${config.shortLabel} ${tag}`,
-          selectable: status ? isSelectableTournamentStatus(status) : false
-        };
-      })
-  ];
-
-  $: selectedEngineSummary = (() => {
-    const status = $engine === "community" ? null : tournamentStatusMap[$engine];
-    if (!status) return "Community stats, tier, matrix, and community blend.";
-    const tag = tournamentEngineStatusTag(status);
-    return `${tag}${status.reason ? `: ${status.reason}` : ""}`;
-  })();
-
-  function handleEngineChange(newEngine: string) {
-    if (newEngine === "m7" && !isSelectableTournamentStatus($m7Status)) return;
-    if (newEngine === "mpl_ph" && !isSelectableTournamentStatus($mplPhStatus)) return;
-    if (newEngine === "mpl_id" && !isSelectableTournamentStatus($mplIdStatus)) return;
-    if (newEngine === "msc_2026" && !isSelectableTournamentStatus($msc2026Status)) return;
-    if (newEngine === "mpl_id_s18" && !isSelectableTournamentStatus($mplIdS18Status)) return;
-    if (newEngine === "mpl_ph_s18" && !isSelectableTournamentStatus($mplPhS18Status)) return;
-    if (newEngine === "mct_2026" && !isSelectableTournamentStatus($mct2026Status)) return;
-    if (newEngine === $engine) return;
-    engine.set(newEngine as "community" | "m7" | "mpl_ph" | "mpl_id" | "msc_2026" | "mpl_id_s18" | "mpl_ph_s18" | "mct_2026");
-    void goto("/hero-tier");
-  }
 </script>
 
 <div class="shell">
   <Sidebar
-    {items}
+    items={desktopItems}
+    {mobileItems}
     currentPath={$page.url.pathname}
-  />
-  <main>
-    <slot />
-  </main>
+  >
+    <div slot="footer" class="rail-footer">
+      <button type="button" class="rail-engine" on:click={() => (engineSheetOpen = true)}>
+        <span class="rail-dot" class:pro={$engine !== "community"}></span>
+        <span class="rail-eng-label">{activeEngineLabel}</span>
+        <span class="rail-caret">▾</span>
+      </button>
+
+      <div class="rail-lang" role="group" aria-label="Language toggle">
+        <button
+          type="button"
+          class="rail-lang-btn"
+          class:active={$locale === "id"}
+          on:click={() => setLocale("id")}
+        >ID</button>
+        <button
+          type="button"
+          class="rail-lang-btn"
+          class:active={$locale === "en"}
+          on:click={() => setLocale("en")}
+        >EN</button>
+      </div>
+    </div>
+  </Sidebar>
+
+  <div class="content-col">
+    <TopBar onOpenEngineSheet={() => (engineSheetOpen = true)} />
+    <main>
+      <slot />
+    </main>
+  </div>
 </div>
+
+<EnginePickerSheet open={engineSheetOpen} onClose={() => (engineSheetOpen = false)} />
+<HeroIntelSheet heroes={data?.heroes ?? []} />
 
 <style>
   .shell {
     display: flex;
     min-height: 100vh;
+    background: var(--bg-canvas);
+  }
+
+  .content-col {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
   }
 
   main {
@@ -166,13 +201,83 @@
     min-width: 0;
   }
 
-  @media (max-width: 960px) {
+  .rail-footer {
+    display: grid;
+    gap: 8px;
+  }
+
+  .rail-engine {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 38px;
+    padding: 0 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-default);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-size: 0.78rem;
+    font-weight: 700;
+  }
+
+  .rail-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--accent-emerald);
+    flex-shrink: 0;
+  }
+
+  .rail-dot.pro {
+    background: var(--accent-gold);
+  }
+
+  .rail-eng-label {
+    flex: 1;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .rail-caret {
+    color: var(--text-muted);
+    font-size: 0.72rem;
+  }
+
+  .rail-lang {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 3px;
+    padding: 3px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-canvas);
+  }
+
+  .rail-lang-btn {
+    min-height: 30px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    font-weight: 800;
+  }
+
+  .rail-lang-btn.active {
+    background: var(--accent-gold);
+    color: #0B0D12;
+  }
+
+  @media (max-width: 1023px) {
     .shell {
       display: block;
     }
 
     main {
-      padding-bottom: 72px;
+      padding-bottom: calc(74px + env(safe-area-inset-bottom));
     }
   }
 </style>

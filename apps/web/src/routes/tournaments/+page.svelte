@@ -1,7 +1,19 @@
 <script lang="ts">
-  import { browser } from "$app/environment";
-  import { goto, preloadData } from "$app/navigation";
-  import { page } from "$app/stores";
+  import { onMount } from "svelte";
+  import { HeroAvatar, Skeleton } from "@mlbb/ui";
+  import { apiUrl } from "$lib/api";
+  import { t } from "$lib/i18n";
+  import { normalizeRateToPercent } from "$lib/i18n/matchup-tips";
+  import { openHeroSheet } from "$lib/stores/hero-sheet";
+  import { compositionsByEngine, ensureMetaCompositions } from "$lib/stores/meta-compositions";
+  import { fetchStatsData } from "$lib/tournament-engines";
+  import MetaDraftCard from "$lib/components/MetaDraftCard.svelte";
+
+  type HeroLite = {
+    mlid: number;
+    name: string;
+    imageKey: string;
+  };
 
   type TournamentEvent = {
     id: number;
@@ -10,1011 +22,918 @@
     name: string;
     format: string;
     eventMode?: string;
-    playoffFormat?: string;
-    regularSeasonFormat?: string;
     totalTeams: number;
-    totalRounds: number;
     eventDate: string;
     status: string;
-    createdByTelegramUserId: string;
+  };
+
+  type ProMatchItem = {
+    matchId: number;
+    scoreline: string;
+    roundLabel?: string | null;
+    winnerTeam: { name: string } | null;
+    loserTeam: { name: string } | null;
+    gameDetails?: Array<{
+      gameNumber: number;
+      mvp?: string | null;
+      winnerSide: "blue" | "red";
+      winnerTeamName: string;
+      bluePicks: Array<{ mlid: number; heroName: string }>;
+      redPicks: Array<{ mlid: number; heroName: string }>;
+    }>;
+  };
+
+  type ContestedHero = {
+    mlid: number;
+    name: string;
+    imageKey: string;
+    presence: number;
+    banRate: number;
+    pickRate: number;
   };
 
   export let data: {
     events: TournamentEvent[];
+    heroes?: HeroLite[];
   };
 
-  let searchQuery = "";
-  let statusFilter: "all" | "ongoing" | "completed" = "all";
-  let modeFilter: "all" | "regular_season" | "playoffs" = "all";
-  let openingEventId: number | null = null;
-  const prefetchedTournamentUrls = new Set<string>();
+  const PRO_LEAGUES = [
+    { slug: "mct-2026", engineKey: "mct_2026", label: "MCT SEA 2026" },
+    { slug: "mpl-id-s18", engineKey: "mpl_id_s18", label: "MPL ID S18" },
+    { slug: "mpl-ph-s18", engineKey: "mpl_ph_s18", label: "MPL PH S18" }
+  ] as const;
 
-  const rulebooks = [
+  const TEAM_LOCAL_KEY: Record<string, string> = {
+    onic: "onic_esports",
+    "onic esports": "onic_esports",
+    "onic ph": "onic_esports",
+    "team liquid id": "team_liquid_id",
+    "team liquid ph": "team_liquid_ph",
+    evos: "evos",
+    "evos legends": "evos",
+    rrq: "rex_regum_qeon",
+    "rrq hoshi": "rex_regum_qeon",
+    bigetron: "bigetron",
+    "alter ego": "alter_ego",
+    "geek fam": "geek_fam",
+    "geek fam id": "geek_fam",
+    "dewa united": "dewa_united",
+    "natus vincere": "natus_vincere",
+    navi: "natus_vincere",
+    "team falcons ph": "team_falcons_ph",
+    "aurora gaming": "aurora_gaming",
+    "aurora gaming ph": "aurora_gaming",
+    "twisted minds ph": "twisted_minds",
+    "ap bren": "ap_bren",
+    "omega esports": "omega_esports_ph",
+    "tnc pro team": "tnc_pro_team",
+    "falcon esports": "falcon_esports",
+    "saigon phantom": "saigon_phantom",
+    "bacon time": "bacon_time",
+    "bigetron academy": "bigetron_academy",
+    "srg academy": "srg_academy"
+  };
+
+  const RULEBOOKS = [
     { href: "/tournaments/regular-season-round-robin-rules", label: "Round Robin", badge: "RR" },
     { href: "/tournaments/regular-season-double-round-robin-rules", label: "Double Round Robin", badge: "DRR" },
-    { href: "/tournaments/regular-season-five-round-rules", label: "5-Round Season", badge: "5R" },
-    { href: "/tournaments/regular-season-custom-round-rules", label: "Custom Round", badge: "CR" },
     { href: "/tournaments/regular-season-swiss-stage-rules", label: "Swiss Stage", badge: "SW" },
     { href: "/tournaments/playoffs-single-elimination-rules", label: "Single Elimination", badge: "SE" },
     { href: "/tournaments/playoffs-double-elimination-rules", label: "Double Elimination", badge: "DE" }
   ];
 
-  $: entrySource = $page.url.searchParams.get("entry");
+  const ADMIN_WA_DIGITS = ((import.meta.env.PUBLIC_ADMIN_WA as string) ?? "").replace(/\D/g, "");
 
-  function eventDetailHref(event: { id: number; slug?: string }) {
-    const baseHref = `/tournaments/${event.slug || event.id}`;
-    if (!entrySource) return baseHref;
-    return `${baseHref}?entry=${encodeURIComponent(entrySource)}`;
+  let activeTab: "pro" | "events" = "pro";
+  let selectedLeague: (typeof PRO_LEAGUES)[number] = PRO_LEAGUES[1]; // Default MPL ID S18
+  let proLoading = false;
+  let proMatches: ProMatchItem[] = [];
+  let contested: ContestedHero[] = [];
+  let eventSearch = "";
+  let rulesOpen = false;
+  let waTeamName = "";
+  let waError = "";
+
+  const leagueCache = new Map<string, { matches: ProMatchItem[]; contested: ContestedHero[] }>();
+
+  $: heroByMlid = new Map((data.heroes ?? []).map((h) => [h.mlid, h]));
+  $: leagueComps = ($compositionsByEngine[selectedLeague.slug] ?? []).slice(0, 2);
+
+  $: filteredEvents = data.events.filter((e) => {
+    const q = eventSearch.trim().toLowerCase();
+    if (!q) return true;
+    return `${e.name} ${e.code} ${e.format}`.toLowerCase().includes(q);
+  });
+
+  function logoOf(name: string): string {
+    const key = TEAM_LOCAL_KEY[name.trim().toLowerCase()];
+    return key ? `/teams/${key}.png` : "/branding/draft-arena-mark.png";
   }
 
-  function formatDate(value: string) {
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return value;
-    return new Intl.DateTimeFormat("en-GB", {
-      year: "numeric",
-      month: "short",
-      day: "2-digit"
-    }).format(date);
+  function handleLogoErr(e: Event) {
+    const img = e.currentTarget as HTMLImageElement;
+    if (!img.src.includes("draft-arena-mark.png")) img.src = "/branding/draft-arena-mark.png";
   }
 
-  function statusTone(status: string) {
-    if (status === "ongoing") return "is-ongoing";
-    if (status === "completed" || status === "complete") return "is-completed";
-    if (status === "opening") return "is-opening";
-    return "is-default";
-  }
-
-  function statusLabel(status: string) {
-    if (status === "ongoing") return "Live";
-    if (status === "completed" || status === "complete") return "Completed";
-    if (status === "opening") return "Opening";
-    return status.charAt(0).toUpperCase() + status.slice(1);
-  }
-
-  function formatTournamentFormat(value: string) {
-    if (value === "regular_season") return "Regular Season";
-    if (value === "double_round_robin") return "Double Round Robin";
-    if (value === "round_robin") return "Round Robin";
-    if (value === "five_round") return "5 Round";
-    if (value === "custom_round") return "Custom Round";
-    if (value === "playoffs") return "Playoffs";
-    if (value === "single_elimination") return "Single Elimination";
-    if (value === "double_elimination") return "Double Elimination";
-    if (value === "swiss_stage") return "Swiss Stage";
-    return value.replace(/_/g, " ");
-  }
-
-  function formatEventLabel(event: {
-    eventMode?: string;
-    playoffFormat?: string;
-    regularSeasonFormat?: string;
-    format: string;
-  }) {
-    const mode = event.eventMode ?? event.format;
-    if (mode === "playoffs" && event.playoffFormat) {
-      return `Playoffs · ${formatTournamentFormat(event.playoffFormat)}`;
+  async function loadLeague(league: (typeof PRO_LEAGUES)[number]) {
+    void ensureMetaCompositions(league.slug, 5);
+    const cached = leagueCache.get(league.slug);
+    if (cached) {
+      proMatches = cached.matches;
+      contested = cached.contested;
+      return;
     }
-    if (mode === "regular_season" && event.regularSeasonFormat) {
-      return `Regular Season · ${formatTournamentFormat(event.regularSeasonFormat)}`;
-    }
-    return formatTournamentFormat(mode);
-  }
 
-  function formatShortLabel(event: {
-    eventMode?: string;
-    playoffFormat?: string;
-    regularSeasonFormat?: string;
-    format: string;
-  }) {
-    const mode = event.eventMode ?? event.format;
-    if (mode === "playoffs") {
-      if (event.playoffFormat === "single_elimination") return "SE";
-      if (event.playoffFormat === "double_elimination") return "DE";
-      return "PO";
-    }
-    if (mode === "regular_season") {
-      if (event.regularSeasonFormat === "double_round_robin") return "DRR";
-      if (event.regularSeasonFormat === "round_robin") return "RR";
-      if (event.regularSeasonFormat === "five_round") return "5R";
-      if (event.regularSeasonFormat === "custom_round") return "CR";
-      if (event.regularSeasonFormat === "swiss_stage") return "SW";
-      return "RS";
-    }
-    if (mode === "swiss_stage") return "SW";
-    if (mode === "single_elimination") return "SE";
-    if (mode === "double_elimination") return "DE";
-    if (mode === "round_robin") return "RR";
-    if (mode === "double_round_robin") return "DRR";
-    return mode.replace(/_/g, " ").slice(0, 3).toUpperCase();
-  }
-
-  function eventTimestamp(value: string) {
-    const ts = new Date(value).getTime();
-    return Number.isNaN(ts) ? 0 : ts;
-  }
-
-  $: ongoingCount = data.events.filter((e) => e.status === "ongoing").length;
-  $: completedCount = data.events.filter((e) => e.status === "completed" || e.status === "complete").length;
-
-  $: normalizedQuery = searchQuery.trim().toLowerCase();
-  $: filteredEvents = data.events
-    .filter((event) => {
-      const matchesStatus =
-        statusFilter === "all" ||
-        (statusFilter === "completed"
-          ? event.status === "completed" || event.status === "complete"
-          : event.status === statusFilter);
-      const matchesMode = modeFilter === "all" || (event.eventMode ?? event.format) === modeFilter;
-      const haystack = `${event.name} ${event.code} ${formatEventLabel(event)}`.toLowerCase();
-      const matchesQuery = !normalizedQuery || haystack.includes(normalizedQuery);
-      return matchesStatus && matchesMode && matchesQuery;
-    })
-    .slice()
-    .sort((a, b) => {
-      const aLive = a.status === "ongoing" ? 0 : 1;
-      const bLive = b.status === "ongoing" ? 0 : 1;
-      if (aLive !== bLive) return aLive - bLive;
-      return eventTimestamp(b.eventDate) - eventTimestamp(a.eventDate);
-    });
-
-  $: liveEvents = filteredEvents.filter((e) => e.status === "ongoing");
-  $: finishedEvents = filteredEvents.filter((e) => e.status !== "ongoing");
-  $: showStatusSections = liveEvents.length > 0 && finishedEvents.length > 0;
-
-  function resetFilters() {
-    searchQuery = "";
-    statusFilter = "all";
-    modeFilter = "all";
-  }
-
-  async function openTournament(event: { id: number; slug?: string }) {
-    if (openingEventId !== null) return;
-    openingEventId = event.id;
-
+    proLoading = true;
     try {
-      await goto(eventDetailHref(event));
-    } catch {
-      openingEventId = null;
+      const [pmRes, statsRes] = await Promise.all([
+        fetch(apiUrl(`/draft/${league.slug}/postmatch-intelligence`)).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetchStatsData(league.engineKey)
+      ]);
+
+      const matches = ((pmRes?.items ?? []) as ProMatchItem[]).slice(0, 8);
+      const topContested: ContestedHero[] = (statsRes?.items ?? [])
+        .map((raw) => {
+          const mlid = Number(raw.mlid);
+          const hero = heroByMlid.get(mlid);
+          if (!hero) return null;
+          const banRate = normalizeRateToPercent(raw.banRate, league.engineKey);
+          const pickRate = normalizeRateToPercent(raw.pickRate, league.engineKey);
+          return {
+            mlid,
+            name: hero.name,
+            imageKey: hero.imageKey,
+            banRate,
+            pickRate,
+            presence: Math.min(100, banRate + pickRate)
+          };
+        })
+        .filter((x): x is ContestedHero => Boolean(x))
+        .sort((a, b) => b.presence - a.presence)
+        .slice(0, 8);
+
+      leagueCache.set(league.slug, { matches, contested: topContested });
+      proMatches = matches;
+      contested = topContested;
+    } finally {
+      proLoading = false;
     }
   }
 
-  function prefetchOnVisible(node: HTMLAnchorElement) {
-    if (!browser || typeof IntersectionObserver === "undefined") {
-      return {};
+  onMount(() => {
+    void loadLeague(selectedLeague);
+  });
+
+  function selectLeague(l: (typeof PRO_LEAGUES)[number]) {
+    selectedLeague = l;
+    void loadLeague(l);
+  }
+
+  function simulateDraftHref(m: ProMatchItem): string {
+    const g = m.gameDetails?.[0];
+    if (!g) return `/draft-master?eng=${selectedLeague.engineKey}`;
+    const ally = (g.winnerSide === "blue" ? g.bluePicks : g.redPicks).map((p) => p.mlid).join(",");
+    const enemy = (g.winnerSide === "blue" ? g.redPicks : g.bluePicks).map((p) => p.mlid).join(",");
+    return `/draft-master?eng=${selectedLeague.engineKey}&side=first&a=${ally}&e=${enemy}`;
+  }
+
+  function openWa() {
+    waError = "";
+    if (!ADMIN_WA_DIGITS) {
+      waError = $t.tournaments.waUnavailable;
+      return;
     }
-
-    const href = node.getAttribute("href");
-    if (!href || prefetchedTournamentUrls.has(href)) {
-      return {};
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const [entry] = entries;
-        if (!entry?.isIntersecting || prefetchedTournamentUrls.has(href)) {
-          return;
-        }
-
-        prefetchedTournamentUrls.add(href);
-        void preloadData(href);
-        observer.disconnect();
-      },
-      {
-        rootMargin: "220px 0px"
-      }
-    );
-
-    observer.observe(node);
-
-    return {
-      destroy() {
-        observer.disconnect();
-      }
-    };
+    const text = `Halo Admin DraftArenaX, saya ingin info/daftar turnamen.\nTim / Player: *${waTeamName.trim() || "-"}*`;
+    window.open(`https://wa.me/${ADMIN_WA_DIGITS}?text=${encodeURIComponent(text)}`, "_blank");
   }
 </script>
 
-<section class="tournament-page">
-  <header class="page-head">
-    <div class="head-top">
-      <div class="head-copy">
-        <h1 class="page-title">Tournaments</h1>
-        <p class="page-subtitle">Live brackets, standings & match schedules</p>
+<svelte:head>
+  <title>{$t.tournaments.title} — DraftArenaX</title>
+</svelte:head>
+
+<section class="tourn-page">
+  <div class="sticky-dock">
+    <div class="tab-bar" role="tablist">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === "pro"}
+        class="seg"
+        class:active={activeTab === "pro"}
+        on:click={() => (activeTab = "pro")}
+      >
+        {$t.tournaments.tabPro}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === "events"}
+        class="seg"
+        class:active={activeTab === "events"}
+        on:click={() => (activeTab = "events")}
+      >
+        {$t.tournaments.tabEvents}
+      </button>
+    </div>
+
+    {#if activeTab === "pro"}
+      <div class="league-pills">
+        {#each PRO_LEAGUES as l (l.slug)}
+          <button
+            type="button"
+            class="l-pill"
+            class:active={selectedLeague.slug === l.slug}
+            on:click={() => selectLeague(l)}
+          >
+            {l.label}
+          </button>
+        {/each}
       </div>
-      {#if ongoingCount > 0 || completedCount > 0}
-        <div class="head-counts">
-          {#if ongoingCount > 0}
-            <span class="count-pill is-live">
-              <span class="live-dot" aria-hidden="true"></span>
-              {ongoingCount} Live
-            </span>
-          {/if}
-          {#if completedCount > 0}
-            <span class="count-pill">{completedCount} Completed</span>
-          {/if}
+    {/if}
+  </div>
+
+  {#if activeTab === "pro"}
+    {#if proLoading && proMatches.length === 0 && contested.length === 0}
+      <div class="skel-stack">
+        <Skeleton height="120px" />
+        <Skeleton height="168px" />
+        <Skeleton height="168px" />
+      </div>
+    {:else}
+      <!-- Most Contested Carousel -->
+      {#if contested.length > 0}
+        <section class="block">
+          <div class="block-head">
+            <h2>{$t.tournaments.contestedTitle}</h2>
+            <span>{$t.tournaments.contestedSub}</span>
+          </div>
+
+          <div class="contested-rail">
+            {#each contested as h (h.mlid)}
+              <button
+                type="button"
+                class="c-tile"
+                on:click={() => openHeroSheet(h.mlid, "stats")}
+              >
+                <div class="c-img">
+                  <HeroAvatar name={h.name} imageKey={h.imageKey} size={50} />
+                  <span class="c-pct">{h.presence.toFixed(0)}%</span>
+                </div>
+                <strong>{h.name}</strong>
+                <span class="c-sub">B {h.banRate.toFixed(0)}% · P {h.pickRate.toFixed(0)}%</span>
+              </button>
+            {/each}
+          </div>
+        </section>
+      {/if}
+
+      <!-- Pro Meta Drafts Preview -->
+      {#if leagueComps.length > 0}
+        <section class="block">
+          <div class="block-head">
+            <h2>{$t.tournaments.proCompsTitle}</h2>
+            <a class="head-link" href="/draft-master?tab=comps">{$t.home.seeTop5} →</a>
+          </div>
+          <div class="comps-stack">
+            {#each leagueComps as comp (comp.id)}
+              <MetaDraftCard {comp} engineOverride={selectedLeague.engineKey} featured={comp.rank === 1} />
+            {/each}
+          </div>
+        </section>
+      {/if}
+
+      <!-- Pro Match Draft Cards -->
+      <section class="block">
+        <div class="block-head">
+          <h2>{$t.tournaments.matchesTitle}</h2>
+          <a class="head-link" href={`/tournament-intelligence/${selectedLeague.slug}`}>
+            {$t.common.viewAll} →
+          </a>
+        </div>
+
+        {#if proMatches.length === 0}
+          <div class="empty-box">{$t.tournaments.proEmpty}</div>
+        {:else}
+          <div class="match-list">
+            {#each proMatches as m (m.matchId)}
+              {@const g1 = m.gameDetails?.[0]}
+              {@const winPicks = g1 ? (g1.winnerSide === "blue" ? g1.bluePicks : g1.redPicks) : []}
+              <article class="match-card">
+                <div class="m-top">
+                  <span class="m-tag">{selectedLeague.label}</span>
+                  {#if m.roundLabel}<span class="m-round">{m.roundLabel}</span>{/if}
+                </div>
+
+                <div class="m-score-row">
+                  <div class="m-team winner">
+                    <img src={logoOf(m.winnerTeam?.name ?? "")} alt="" width="26" height="26" on:error={handleLogoErr} />
+                    <strong>{m.winnerTeam?.name ?? "TBD"}</strong>
+                  </div>
+                  <span class="score-pill">{m.scoreline}</span>
+                  <div class="m-team right">
+                    <strong>{m.loserTeam?.name ?? "TBD"}</strong>
+                    <img src={logoOf(m.loserTeam?.name ?? "")} alt="" width="26" height="26" on:error={handleLogoErr} />
+                  </div>
+                </div>
+
+                {#if g1?.mvp}
+                  <div class="mvp-row">
+                    <span class="mvp-badge">★ {$t.tournaments.mvpLabel}</span>
+                    <span>{g1.mvp}</span>
+                  </div>
+                {/if}
+
+                {#if winPicks.length > 0}
+                  <div class="draft-strip">
+                    <span class="ds-lbl">{$t.tournaments.winningDraft}</span>
+                    <div class="ds-avatars">
+                      {#each winPicks.slice(0, 5) as pick (pick.mlid)}
+                        {@const hero = heroByMlid.get(pick.mlid)}
+                        <button
+                          type="button"
+                          class="ds-btn"
+                          on:click={() => openHeroSheet(pick.mlid, "stats")}
+                          aria-label={pick.heroName}
+                        >
+                          <HeroAvatar name={pick.heroName} imageKey={hero?.imageKey ?? ""} size={32} />
+                        </button>
+                      {/each}
+                    </div>
+                  </div>
+                {/if}
+
+                <div class="m-actions">
+                  <a class="m-btn primary" href={simulateDraftHref(m)}>{$t.tournaments.simulateDraft}</a>
+                  <a class="m-btn" href={`/tournament-intelligence/${selectedLeague.slug}`}>
+                    {$t.tournaments.matchDetail} →
+                  </a>
+                </div>
+              </article>
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {/if}
+  {:else}
+    <!-- Events & Brackets Tab -->
+    <div class="events-tab">
+      <input
+        class="search-input"
+        type="search"
+        bind:value={eventSearch}
+        placeholder={$t.tournaments.searchEvent}
+      />
+
+      {#if filteredEvents.length === 0}
+        <div class="empty-box">{$t.tournaments.noEvents}</div>
+      {:else}
+        <div class="ev-list">
+          {#each filteredEvents as ev (ev.id)}
+            <a class="ev-card" href={`/tournaments/${ev.slug || ev.id}`}>
+              <div class="ev-top">
+                <span class="ev-status" class:live={ev.status === "ongoing"}>
+                  {ev.status === "ongoing" ? $t.tournaments.eventsLive : $t.tournaments.eventsDone}
+                </span>
+                <span class="ev-teams">{ev.totalTeams} Tim</span>
+              </div>
+              <strong>{ev.name}</strong>
+              <span class="ev-meta">{ev.eventDate?.slice(0, 10) || "TBA"} · {ev.format}</span>
+            </a>
+          {/each}
         </div>
       {/if}
-    </div>
-  </header>
 
-  {#if data.events.length === 0}
-    <section class="empty-panel">
-      <p class="empty-copy">No tournaments available yet.</p>
-      <p class="empty-hint">Events will appear here once a league or bracket goes live.</p>
-    </section>
-  {:else}
-    <div class="mobile-dock">
-      <div class="search-row">
-        <label class="search-wrap" aria-label="Search tournaments">
-          <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <circle cx="11" cy="11" r="7" />
-            <path d="M20 20l-3.5-3.5" />
-          </svg>
-          <input
-            class="search-input"
-            type="search"
-            bind:value={searchQuery}
-            placeholder="Search tournament or code..."
-          />
-        </label>
-        {#if searchQuery}
-          <button type="button" class="clear-btn" aria-label="Clear search" on:click={() => (searchQuery = "")}>
-            ✕
-          </button>
-        {/if}
-      </div>
-
-      <div class="filter-strip" role="group" aria-label="Filter tournaments">
-        <button
-          type="button"
-          class="filter-pill"
-          class:is-active={statusFilter === "all"}
-          on:click={() => (statusFilter = "all")}
-        >
-          All
+      <!-- Collapsible Rulebooks -->
+      <div class="rules-box">
+        <button type="button" class="rules-toggle" on:click={() => (rulesOpen = !rulesOpen)}>
+          <span>{$t.tournaments.rulebooksTitle}</span>
+          <span>{rulesOpen ? "−" : "+"}</span>
         </button>
-        <button
-          type="button"
-          class="filter-pill"
-          class:is-active={statusFilter === "ongoing"}
-          on:click={() => (statusFilter = "ongoing")}
-        >
-          Ongoing
-        </button>
-        <button
-          type="button"
-          class="filter-pill"
-          class:is-active={statusFilter === "completed"}
-          on:click={() => (statusFilter = "completed")}
-        >
-          Completed
-        </button>
-
-        <span class="strip-divider" aria-hidden="true"></span>
-
-        <button
-          type="button"
-          class="filter-pill"
-          class:is-active={modeFilter === "all"}
-          on:click={() => (modeFilter = "all")}
-        >
-          All Modes
-        </button>
-        <button
-          type="button"
-          class="filter-pill"
-          class:is-active={modeFilter === "regular_season"}
-          on:click={() => (modeFilter = "regular_season")}
-        >
-          Regular Season
-        </button>
-        <button
-          type="button"
-          class="filter-pill"
-          class:is-active={modeFilter === "playoffs"}
-          on:click={() => (modeFilter = "playoffs")}
-        >
-          Playoffs
-        </button>
-      </div>
-    </div>
-
-    {#if filteredEvents.length === 0}
-      <section class="empty-panel">
-        <p class="empty-copy">No matching tournaments found.</p>
-        <p class="empty-hint">Try clearing your search or switching status filters.</p>
-        <button type="button" class="reset-btn" on:click={resetFilters}>Reset Filters</button>
-      </section>
-    {:else}
-      <div class="feed-sections">
-        {#if showStatusSections}
-          <div class="section-group">
-            <div class="section-bar">
-              <h2 class="section-heading">Live Now</h2>
-              <span class="section-badge">{liveEvents.length}</span>
-            </div>
-            <div class="card-feed">
-              {#each liveEvents as event (event.id)}
-                <a
-                  class="event-card"
-                  class:is-loading={openingEventId === event.id}
-                  href={eventDetailHref(event)}
-                  data-sveltekit-preload-data="tap"
-                  use:prefetchOnVisible
-                  aria-busy={openingEventId === event.id}
-                  on:click|preventDefault={() => openTournament(event)}
-                >
-                  <div class="card-top">
-                    <div class="card-badges">
-                      <span class={`status-pill ${statusTone(event.status)}`}>
-                        {#if event.status === "ongoing"}
-                          <span class="live-dot" aria-hidden="true"></span>
-                        {/if}
-                        {statusLabel(event.status)}
-                      </span>
-                      <span class="format-badge">{formatShortLabel(event)}</span>
-                    </div>
-                    <span class="event-date">{formatDate(event.eventDate)}</span>
-                  </div>
-
-                  <h3 class="event-title">{event.name}</h3>
-
-                  <div class="event-chips">
-                    <span class="meta-chip">{event.totalTeams} Teams</span>
-                    <span class="meta-chip">{event.totalRounds} Rounds</span>
-                    <span class="meta-chip is-muted">{formatEventLabel(event)}</span>
-                  </div>
-
-                  <div class="card-cta">
-                    <span>{openingEventId === event.id ? "Opening..." : "Open Standings & Schedule"}</span>
-                    <span aria-hidden="true">→</span>
-                  </div>
-                </a>
-              {/each}
-            </div>
-          </div>
-
-          <div class="section-group">
-            <div class="section-bar">
-              <h2 class="section-heading">Completed</h2>
-              <span class="section-badge">{finishedEvents.length}</span>
-            </div>
-            <div class="card-feed">
-              {#each finishedEvents as event (event.id)}
-                <a
-                  class="event-card"
-                  class:is-loading={openingEventId === event.id}
-                  href={eventDetailHref(event)}
-                  data-sveltekit-preload-data="tap"
-                  use:prefetchOnVisible
-                  aria-busy={openingEventId === event.id}
-                  on:click|preventDefault={() => openTournament(event)}
-                >
-                  <div class="card-top">
-                    <div class="card-badges">
-                      <span class={`status-pill ${statusTone(event.status)}`}>
-                        {statusLabel(event.status)}
-                      </span>
-                      <span class="format-badge">{formatShortLabel(event)}</span>
-                    </div>
-                    <span class="event-date">{formatDate(event.eventDate)}</span>
-                  </div>
-
-                  <h3 class="event-title">{event.name}</h3>
-
-                  <div class="event-chips">
-                    <span class="meta-chip">{event.totalTeams} Teams</span>
-                    <span class="meta-chip">{event.totalRounds} Rounds</span>
-                    <span class="meta-chip is-muted">{formatEventLabel(event)}</span>
-                  </div>
-
-                  <div class="card-cta">
-                    <span>{openingEventId === event.id ? "Opening..." : "Open Standings & Schedule"}</span>
-                    <span aria-hidden="true">→</span>
-                  </div>
-                </a>
-              {/each}
-            </div>
-          </div>
-        {:else}
-          <div class="card-feed">
-            {#each filteredEvents as event (event.id)}
-              <a
-                class="event-card"
-                class:is-loading={openingEventId === event.id}
-                href={eventDetailHref(event)}
-                data-sveltekit-preload-data="tap"
-                use:prefetchOnVisible
-                aria-busy={openingEventId === event.id}
-                on:click|preventDefault={() => openTournament(event)}
-              >
-                <div class="card-top">
-                  <div class="card-badges">
-                    <span class={`status-pill ${statusTone(event.status)}`}>
-                      {#if event.status === "ongoing"}
-                        <span class="live-dot" aria-hidden="true"></span>
-                      {/if}
-                      {statusLabel(event.status)}
-                    </span>
-                    <span class="format-badge">{formatShortLabel(event)}</span>
-                  </div>
-                  <span class="event-date">{formatDate(event.eventDate)}</span>
-                </div>
-
-                <h3 class="event-title">{event.name}</h3>
-
-                <div class="event-chips">
-                  <span class="meta-chip">{event.totalTeams} Teams</span>
-                  <span class="meta-chip">{event.totalRounds} Rounds</span>
-                  <span class="meta-chip is-muted">{formatEventLabel(event)}</span>
-                </div>
-
-                <div class="card-cta">
-                  <span>{openingEventId === event.id ? "Opening..." : "Open Standings & Schedule"}</span>
-                  <span aria-hidden="true">→</span>
-                </div>
+        {#if rulesOpen}
+          <div class="rules-grid">
+            {#each RULEBOOKS as r}
+              <a class="rule-link" href={r.href}>
+                <span class="r-badge">{r.badge}</span>
+                <span>{r.label}</span>
               </a>
             {/each}
           </div>
         {/if}
       </div>
-    {/if}
+
+      <!-- Admin WhatsApp Card (moved cleanly from Home) -->
+      <div class="contact-card">
+        <h3>{$t.tournaments.contactTitle}</h3>
+        <p>{$t.tournaments.contactSub}</p>
+        <div class="contact-row">
+          <input
+            type="text"
+            bind:value={waTeamName}
+            placeholder={$t.tournaments.teamPlaceholder}
+            maxlength="60"
+          />
+          <button type="button" disabled={!waTeamName.trim()} on:click={openWa}>
+            {$t.tournaments.chatWa}
+          </button>
+        </div>
+        {#if waError}<span class="wa-err">{waError}</span>{/if}
+      </div>
+    </div>
   {/if}
-
-  <footer class="guides-footer">
-    <a class="tutorial-card" href="/tournaments/tutorial">
-      <div class="tutorial-copy">
-        <strong>Bot Setup Tutorial</strong>
-        <span>Run your own MLBB tournament directly from Telegram</span>
-      </div>
-      <span class="tutorial-arrow" aria-hidden="true">→</span>
-    </a>
-
-    <details class="rules-drawer">
-      <summary class="rules-summary">
-        <span>Format Rulebooks ({rulebooks.length})</span>
-        <span class="rules-chevron" aria-hidden="true">▾</span>
-      </summary>
-      <div class="rules-list">
-        {#each rulebooks as rule}
-          <a class="rule-link" href={rule.href}>
-            <span class="rule-badge">{rule.badge}</span>
-            <span class="rule-name">{rule.label}</span>
-            <span class="rule-go" aria-hidden="true">→</span>
-          </a>
-        {/each}
-      </div>
-    </details>
-  </footer>
 </section>
 
 <style>
-  .tournament-page {
+  .tourn-page {
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
     gap: 14px;
-    width: 100%;
-    max-width: 100%;
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 0 12px 24px;
+    min-width: 0;
   }
 
-  .page-head {
-    display: grid;
-    gap: 6px;
-  }
-
-  .head-top {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 10px;
-  }
-
-  .head-copy {
-    display: grid;
-    gap: 4px;
-  }
-
-  .page-title {
-    margin: 0;
-    font-size: clamp(1.5rem, 4vw, 2rem);
-    font-weight: 800;
-    letter-spacing: -0.02em;
-    color: var(--p-text, #f4f8ff);
-  }
-
-  .page-subtitle {
-    margin: 0;
-    color: var(--muted, #6ea8c4);
-    font-size: 0.92rem;
-    line-height: 1.4;
-  }
-
-  .head-counts {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .count-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 10px;
-    border-radius: 999px;
-    border: 1px solid rgba(90, 247, 255, 0.2);
-    background: rgba(6, 23, 46, 0.85);
-    color: var(--p-text, #f4f8ff);
-    font-size: 0.78rem;
-    font-weight: 600;
-  }
-
-  .count-pill.is-live {
-    border-color: rgba(0, 229, 255, 0.35);
-    color: var(--p-ice, #5af7ff);
-  }
-
-  .live-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: #22d3ee;
-    flex-shrink: 0;
-  }
-
-  .mobile-dock {
+  .sticky-dock {
     position: sticky;
-    top: 57px;
-    z-index: 30;
+    top: 50px;
+    z-index: 35;
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-    width: 100%;
-    max-width: 100%;
-    padding: 10px 12px;
-    border-radius: 16px;
-    border: 1px solid rgba(90, 247, 255, 0.18);
-    background: rgba(2, 7, 18, 0.9);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-  }
-
-  @media (min-width: 960px) {
-    .mobile-dock {
-      top: 12px;
-    }
-  }
-
-  .search-row {
-    display: flex;
-    align-items: center;
     gap: 8px;
-    min-width: 0;
-    width: 100%;
+    margin: 0 -12px;
+    padding: 10px 12px 8px;
+    background: var(--bg-glass);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border-subtle);
   }
 
-  .search-wrap {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 44px;
-    padding: 0 12px;
-    border-radius: 12px;
-    border: 1px solid rgba(90, 247, 255, 0.2);
-    background: rgba(6, 23, 46, 0.8);
-    color: var(--muted, #6ea8c4);
+  .tab-bar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    padding: 4px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
   }
 
-  .search-wrap:focus-within {
-    border-color: var(--p-cyan, #00e5ff);
-  }
-
-  .search-icon {
-    flex-shrink: 0;
-    opacity: 0.85;
-  }
-
-  .search-input {
-    width: 100%;
-    min-width: 0;
-    border: 0;
+  .seg {
+    min-height: 36px;
+    border: none;
+    border-radius: 10px;
     background: transparent;
-    color: var(--p-text, #f4f8ff);
-    font-size: 16px;
-    line-height: 1.3;
-    outline: none;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    font-weight: 800;
   }
 
-  .search-input::placeholder {
-    color: var(--muted, #6ea8c4);
-    opacity: 0.85;
+  .seg.active {
+    background: var(--accent-gold);
+    color: #0B0D12;
   }
 
-  .clear-btn {
-    flex-shrink: 0;
-    min-width: 44px;
-    min-height: 44px;
-    border-radius: 12px;
-    border: 1px solid rgba(90, 247, 255, 0.2);
-    background: rgba(6, 23, 46, 0.85);
-    color: var(--p-text, #f4f8ff);
-    font-size: 0.95rem;
-    cursor: pointer;
-  }
-
-  .filter-strip {
+  .league-pills {
     display: flex;
-    align-items: center;
     gap: 6px;
-    min-width: 0;
-    width: 100%;
     overflow-x: auto;
     scrollbar-width: none;
-    padding-bottom: 2px;
   }
 
-  .filter-strip::-webkit-scrollbar {
-    display: none;
-  }
-
-  .filter-pill {
-    flex-shrink: 0;
-    min-height: 36px;
+  .l-pill {
+    min-height: 32px;
     padding: 0 12px;
     border-radius: 999px;
-    border: 1px solid rgba(90, 247, 255, 0.16);
-    background: rgba(6, 23, 46, 0.68);
-    color: var(--muted, #6ea8c4);
-    font-size: 0.82rem;
-    font-weight: 600;
-    cursor: pointer;
-    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-  }
-
-  .filter-pill.is-active {
-    background: rgba(0, 123, 255, 0.26);
-    border-color: var(--p-cyan, #00e5ff);
-    color: var(--p-text, #f4f8ff);
-  }
-
-  .strip-divider {
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: 0.72rem;
+    font-weight: 800;
+    white-space: nowrap;
     flex-shrink: 0;
-    width: 1px;
-    height: 18px;
-    background: rgba(90, 247, 255, 0.2);
-    margin: 0 2px;
   }
 
-  .feed-sections {
-    display: grid;
-    gap: 18px;
+  .l-pill.active {
+    border-color: var(--border-active);
+    background: var(--accent-gold-bg);
+    color: var(--accent-gold);
   }
 
-  .section-group {
+  .block {
     display: grid;
     gap: 10px;
+    min-width: 0;
   }
 
-  .section-bar {
+  .block-head {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 0 2px;
-  }
-
-  .section-heading {
-    margin: 0;
-    font-size: 0.95rem;
-    font-weight: 700;
-    color: var(--p-ice, #5af7ff);
-  }
-
-  .section-badge {
-    font-size: 0.78rem;
-    font-weight: 700;
-    color: var(--muted, #6ea8c4);
-    padding: 2px 9px;
-    border-radius: 999px;
-    border: 1px solid rgba(90, 247, 255, 0.16);
-    background: rgba(6, 23, 46, 0.65);
-  }
-
-  .card-feed {
-    display: grid;
-    gap: 12px;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
-  }
-
-  .event-card {
-    display: grid;
-    gap: 12px;
-    padding: 16px;
-    border-radius: 16px;
-    border: 1px solid rgba(90, 247, 255, 0.16);
-    background: rgba(6, 23, 46, 0.72);
-    text-decoration: none;
-    color: var(--p-text, #f4f8ff);
-    transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease;
-  }
-
-  .event-card:hover {
-    border-color: rgba(0, 229, 255, 0.48);
-    background: rgba(6, 23, 46, 0.92);
-    transform: translateY(-1px);
-  }
-
-  .event-card.is-loading {
-    opacity: 0.72;
-  }
-
-  .card-top {
-    display: flex;
-    align-items: center;
+    align-items: baseline;
     justify-content: space-between;
     gap: 8px;
   }
 
-  .card-badges {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
+  .block-head h2 {
+    font-size: 0.94rem;
+    font-weight: 800;
   }
 
-  .status-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    font-size: 0.75rem;
+  .block-head > span {
+    font-size: 0.68rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .head-link {
+    font-size: 0.72rem;
     font-weight: 700;
-    border: 1px solid rgba(90, 247, 255, 0.22);
-    background: rgba(2, 7, 18, 0.7);
-    color: var(--muted, #6ea8c4);
-  }
-
-  .status-pill.is-ongoing {
-    border-color: rgba(0, 229, 255, 0.45);
-    background: rgba(0, 123, 255, 0.2);
-    color: var(--p-ice, #5af7ff);
-  }
-
-  .status-pill.is-completed {
-    color: #9dc5da;
-  }
-
-  .status-pill.is-opening {
-    border-color: rgba(90, 247, 255, 0.35);
-    color: var(--p-text, #f4f8ff);
-  }
-
-  .format-badge {
-    padding: 4px 8px;
-    border-radius: 8px;
-    border: 1px solid rgba(90, 247, 255, 0.16);
-    background: rgba(2, 7, 18, 0.65);
-    color: var(--p-text, #f4f8ff);
-    font-size: 0.74rem;
-    font-weight: 700;
-    letter-spacing: 0.02em;
-  }
-
-  .event-date {
-    font-size: 0.8rem;
-    color: var(--muted, #6ea8c4);
+    color: var(--accent-gold);
     white-space: nowrap;
   }
 
-  .event-title {
-    margin: 0;
-    font-size: 1.15rem;
-    font-weight: 700;
-    line-height: 1.3;
-    color: var(--p-text, #f4f8ff);
-  }
-
-  .event-chips {
+  .contested-rail {
     display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .meta-chip {
-    padding: 4px 9px;
-    border-radius: 8px;
-    background: rgba(2, 7, 18, 0.6);
-    border: 1px solid rgba(90, 247, 255, 0.12);
-    font-size: 0.78rem;
-    font-weight: 600;
-    color: var(--p-text, #f4f8ff);
-  }
-
-  .meta-chip.is-muted {
-    color: var(--muted, #6ea8c4);
-  }
-
-  .card-cta {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding-top: 10px;
-    border-top: 1px solid rgba(90, 247, 255, 0.12);
-    font-size: 0.86rem;
-    font-weight: 700;
-    color: var(--p-ice, #5af7ff);
-  }
-
-  .empty-panel {
-    display: grid;
-    justify-items: start;
     gap: 8px;
-    padding: 20px 16px;
-    border-radius: 16px;
-    border: 1px solid rgba(90, 247, 255, 0.16);
-    background: rgba(6, 23, 46, 0.65);
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin: 0 -12px;
+    padding: 0 12px 4px;
   }
 
-  .empty-copy {
-    margin: 0;
-    font-weight: 700;
-    color: var(--p-text, #f4f8ff);
-  }
-
-  .empty-hint {
-    margin: 0;
-    font-size: 0.88rem;
-    color: var(--muted, #6ea8c4);
-  }
-
-  .reset-btn {
-    min-height: 44px;
-    padding: 0 16px;
-    border-radius: 10px;
-    border: 1px solid var(--p-cyan, #00e5ff);
-    background: rgba(0, 123, 255, 0.25);
-    color: var(--p-text, #f4f8ff);
-    font-weight: 700;
-    cursor: pointer;
-  }
-
-  .guides-footer {
-    display: grid;
-    gap: 10px;
-    margin-top: 4px;
-  }
-
-  .tutorial-card {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    min-height: 56px;
-    padding: 12px 16px;
-    border-radius: 14px;
-    border: 1px solid rgba(90, 247, 255, 0.18);
-    background: rgba(6, 23, 46, 0.68);
-    color: var(--p-text, #f4f8ff);
-    text-decoration: none;
-    transition: border-color 140ms ease, background-color 140ms ease;
-  }
-
-  .tutorial-card:hover {
-    border-color: rgba(0, 229, 255, 0.45);
-    background: rgba(6, 23, 46, 0.9);
-  }
-
-  .tutorial-copy {
-    display: grid;
-    gap: 2px;
-  }
-
-  .tutorial-copy strong {
-    font-size: 0.94rem;
-    color: var(--p-ice, #5af7ff);
-  }
-
-  .tutorial-copy span {
-    font-size: 0.82rem;
-    color: var(--muted, #6ea8c4);
-  }
-
-  .tutorial-arrow {
-    font-size: 1.05rem;
-    color: var(--p-ice, #5af7ff);
-    flex-shrink: 0;
-  }
-
-  .rules-drawer {
-    border-radius: 14px;
-    border: 1px solid rgba(90, 247, 255, 0.14);
-    background: rgba(6, 23, 46, 0.56);
-    overflow: hidden;
-  }
-
-  .rules-summary {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    min-height: 48px;
-    padding: 0 16px;
-    color: var(--p-text, #f4f8ff);
-    font-size: 0.9rem;
-    font-weight: 700;
-    cursor: pointer;
-    list-style: none;
-  }
-
-  .rules-summary::-webkit-details-marker {
+  .contested-rail::-webkit-scrollbar {
     display: none;
   }
 
-  .rules-drawer[open] .rules-chevron {
-    transform: rotate(180deg);
+  .c-tile {
+    flex: 0 0 84px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 8px 6px;
+    border-radius: 12px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    color: var(--text-primary);
   }
 
-  .rules-chevron {
-    color: var(--muted, #6ea8c4);
-    transition: transform 150ms ease;
+  .c-img {
+    position: relative;
+    line-height: 0;
   }
 
-  .rules-list {
+  .c-pct {
+    position: absolute;
+    bottom: -4px;
+    right: -6px;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: var(--accent-crimson);
+    color: #fff;
+    font-family: var(--font-display);
+    font-size: 0.7rem;
+    font-weight: 800;
+  }
+
+  .c-tile strong {
+    font-size: 0.7rem;
+    font-weight: 700;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .c-sub {
+    font-size: 0.58rem;
+    color: var(--text-muted);
+    font-weight: 700;
+  }
+
+  .comps-stack,
+  .match-list,
+  .skel-stack,
+  .events-tab,
+  .ev-list {
+    display: grid;
+    gap: 10px;
+  }
+
+  .match-card {
+    display: grid;
+    gap: 9px;
+    padding: 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+  }
+
+  .m-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.64rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .m-tag {
+    color: var(--accent-gold);
+  }
+
+  .m-round {
+    color: var(--text-muted);
+  }
+
+  .m-score-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+  }
+
+  .m-team {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .m-team.right {
+    justify-content: flex-end;
+    text-align: right;
+  }
+
+  .m-team img {
+    width: 26px;
+    height: 26px;
+    object-fit: contain;
+    flex-shrink: 0;
+  }
+
+  .m-team strong {
+    font-size: 0.82rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .m-team.winner strong {
+    color: var(--text-primary);
+  }
+
+  .score-pill {
+    font-family: var(--font-display);
+    font-size: 1.15rem;
+    font-weight: 800;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-default);
+    color: var(--accent-gold);
+  }
+
+  .mvp-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+  }
+
+  .mvp-badge {
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--accent-gold-bg);
+    color: var(--accent-gold);
+    font-size: 0.62rem;
+    font-weight: 800;
+  }
+
+  .draft-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .ds-lbl {
+    font-size: 0.64rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+  }
+
+  .ds-avatars {
+    display: flex;
+    gap: 5px;
+  }
+
+  .ds-btn {
+    border: none;
+    background: transparent;
+    padding: 0;
+    line-height: 0;
+  }
+
+  .m-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .m-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 36px;
+    border-radius: 9px;
+    border: 1px solid var(--border-default);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-size: 0.74rem;
+    font-weight: 800;
+    text-decoration: none;
+  }
+
+  .m-btn.primary {
+    border-color: transparent;
+    background: var(--accent-gold);
+    color: #0B0D12;
+  }
+
+  .search-input {
+    min-height: 40px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font-size: 0.86rem;
+  }
+
+  .ev-card {
+    display: grid;
+    gap: 5px;
+    padding: 12px;
+    border-radius: 12px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    text-decoration: none;
+  }
+
+  .ev-top {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.66rem;
+    font-weight: 800;
+  }
+
+  .ev-status {
+    color: var(--text-muted);
+  }
+
+  .ev-status.live {
+    color: var(--accent-emerald);
+  }
+
+  .ev-teams {
+    color: var(--text-secondary);
+  }
+
+  .ev-card strong {
+    font-size: 0.9rem;
+    color: var(--text-primary);
+  }
+
+  .ev-meta {
+    font-size: 0.72rem;
+    color: var(--text-secondary);
+  }
+
+  .rules-box,
+  .contact-card,
+  .empty-box {
+    padding: 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+  }
+
+  .empty-box {
+    text-align: center;
+    font-size: 0.82rem;
+    color: var(--text-secondary);
+  }
+
+  .rules-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 0.84rem;
+    font-weight: 700;
+    padding: 2px 0;
+  }
+
+  .rules-grid {
     display: grid;
     gap: 6px;
-    padding: 0 12px 12px;
+    margin-top: 10px;
   }
 
   .rule-link {
     display: flex;
     align-items: center;
-    gap: 10px;
-    min-height: 44px;
-    padding: 0 12px;
-    border-radius: 10px;
-    border: 1px solid rgba(90, 247, 255, 0.12);
-    background: rgba(2, 7, 18, 0.55);
-    color: var(--p-text, #f4f8ff);
-    text-decoration: none;
-    font-size: 0.86rem;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 9px;
+    background: var(--bg-elevated);
+    font-size: 0.78rem;
     font-weight: 600;
+    text-decoration: none;
   }
 
-  .rule-link:hover {
-    border-color: rgba(0, 229, 255, 0.38);
+  .r-badge {
+    font-family: var(--font-display);
+    font-size: 0.8rem;
+    font-weight: 800;
+    color: var(--accent-gold);
+    min-width: 28px;
   }
 
-  .rule-badge {
-    min-width: 34px;
-    text-align: center;
-    padding: 3px 6px;
-    border-radius: 6px;
-    background: rgba(0, 123, 255, 0.22);
-    color: var(--p-ice, #5af7ff);
-    font-size: 0.72rem;
-    font-weight: 700;
+  .contact-card {
+    display: grid;
+    gap: 8px;
   }
 
-  .rule-name {
-    flex: 1 1 auto;
+  .contact-card h3 {
+    font-size: 0.9rem;
+    font-weight: 800;
   }
 
-  .rule-go {
-    color: var(--muted, #6ea8c4);
+  .contact-card p {
+    font-size: 0.76rem;
+    color: var(--text-secondary);
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .filter-pill,
-    .event-card,
-    .tutorial-card,
-    .rules-chevron {
-      transition: none;
+  .contact-row {
+    display: flex;
+    gap: 8px;
+  }
+
+  .contact-row input {
+    flex: 1;
+    min-width: 0;
+    min-height: 40px;
+    padding: 0 11px;
+    border-radius: 10px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-size: 0.84rem;
+  }
+
+  .contact-row button {
+    min-height: 40px;
+    padding: 0 14px;
+    border-radius: 10px;
+    border: none;
+    background: var(--accent-emerald);
+    color: #0B0D12;
+    font-size: 0.76rem;
+    font-weight: 800;
+    white-space: nowrap;
+  }
+
+  .contact-row button:disabled {
+    opacity: 0.45;
+  }
+
+  .wa-err {
+    font-size: 0.74rem;
+    color: var(--accent-crimson);
+  }
+
+  @media (min-width: 1024px) {
+    .tourn-page {
+      padding: 0 0 32px;
     }
-
-    .event-card:hover {
-      transform: none;
+    .sticky-dock {
+      top: 0;
+      margin: 0;
+      padding: 0 0 12px;
+      background: var(--bg-canvas);
+    }
+    .contested-rail {
+      margin: 0;
+      padding: 0 0 4px;
     }
   }
 </style>

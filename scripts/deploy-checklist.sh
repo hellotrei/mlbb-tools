@@ -241,9 +241,9 @@ main() {
   check_http_contains "Local API /health" "$local_api_url/health" '"ok":true'
   check_http_contains "Local API /health/full" "$local_api_url/health/full" '"redis":true'
   check_http "Local WEB root" "$local_web_url/"
-  check_http_contains "Local M7 status" "$local_api_url/draft/m7/status" '"available":true'
-  check_http_contains "Local MPL PH status" "$local_api_url/draft/mpl-ph/status" '"available":true'
-  check_http_contains "Local MPL ID status" "$local_api_url/draft/mpl-id/status" '"available":true'
+  check_http_contains "Local MCT SEA 2026 status" "$local_api_url/draft/mct-2026/status" '"available":true'
+  check_http_contains "Local MPL PH S18 status" "$local_api_url/draft/mpl-ph-s18/status" '"available":true'
+  check_http_contains "Local MPL ID S18 status" "$local_api_url/draft/mpl-id-s18/status" '"available":true'
 
   if [[ "$strict_community" -eq 1 ]]; then
     check_http_contains "Community votes cache" "$local_api_url/debug/community-votes" '"found":true'
@@ -259,9 +259,9 @@ main() {
   check_http "Public web root" "$web_base_url/"
   check_http_contains "Public API /health" "$api_public_base_url/health" '"ok":true'
   check_http_contains "Public API /health/full" "$api_public_base_url/health/full" '"redis":true'
-  check_http_contains "Public M7 status" "$api_public_base_url/draft/m7/status" '"available":true'
-  check_http_contains "Public MPL PH status" "$api_public_base_url/draft/mpl-ph/status" '"available":true'
-  check_http_contains "Public MPL ID status" "$api_public_base_url/draft/mpl-id/status" '"available":true'
+  check_http_contains "Public MCT SEA 2026 status" "$api_public_base_url/draft/mct-2026/status" '"available":true'
+  check_http_contains "Public MPL PH S18 status" "$api_public_base_url/draft/mpl-ph-s18/status" '"available":true'
+  check_http_contains "Public MPL ID S18 status" "$api_public_base_url/draft/mpl-id-s18/status" '"available":true'
 
   latest_event_code="${CHECK_TOURNAMENT_CODE:-}"
   if [[ -z "$latest_event_code" ]]; then

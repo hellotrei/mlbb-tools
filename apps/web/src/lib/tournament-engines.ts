@@ -15,6 +15,7 @@ export type TournamentEngineConfig = {
   matchupPath: string;
 };
 
+// Active Data Source Engine registry: 1 pinned community source + 3 latest tournaments.
 export const TOURNAMENT_ENGINES: Record<TournamentEngineId, TournamentEngineConfig> = {
   community: {
     id: "community",
@@ -28,53 +29,17 @@ export const TOURNAMENT_ENGINES: Record<TournamentEngineId, TournamentEngineConf
     analyzePath: "/draft/community/analyze",
     matchupPath: "/draft/community/matchup"
   },
-  m7: {
-    id: "m7",
-    label: "M7 World Championship",
-    shortLabel: "M7",
-    pathSlug: "m7",
-    statusPath: "/draft/m7/status",
-    statsPath: "/stats/m7",
-    tierPath: "/tier/m7",
-    counterBasePath: "/counters/m7",
-    analyzePath: "/draft/m7/analyze",
-    matchupPath: "/draft/m7/matchup"
-  },
-  mpl_id: {
-    id: "mpl_id",
-    label: "MPL ID Regular Season",
-    shortLabel: "MPL ID",
-    pathSlug: "mpl-id",
-    statusPath: "/draft/mpl-id/status",
-    statsPath: "/stats/mpl-id",
-    tierPath: "/tier/mpl-id",
-    counterBasePath: "/counters/mpl-id",
-    analyzePath: "/draft/mpl-id/analyze",
-    matchupPath: "/draft/mpl-id/matchup"
-  },
-  mpl_ph: {
-    id: "mpl_ph",
-    label: "MPL PH Regular Season",
-    shortLabel: "MPL PH",
-    pathSlug: "mpl-ph",
-    statusPath: "/draft/mpl-ph/status",
-    statsPath: "/stats/mpl-ph",
-    tierPath: "/tier/mpl-ph",
-    counterBasePath: "/counters/mpl-ph",
-    analyzePath: "/draft/mpl-ph/analyze",
-    matchupPath: "/draft/mpl-ph/matchup"
-  },
-  msc_2026: {
-    id: "msc_2026",
-    label: "MSC 2026",
-    shortLabel: "MSC",
-    pathSlug: "msc-2026",
-    statusPath: "/draft/msc-2026/status",
-    statsPath: "/stats/msc-2026",
-    tierPath: "/tier/msc-2026",
-    counterBasePath: "/counters/msc-2026",
-    analyzePath: "/draft/msc-2026/analyze",
-    matchupPath: "/draft/msc-2026/matchup"
+  mct_2026: {
+    id: "mct_2026",
+    label: "MCT SEA 2026",
+    shortLabel: "MCT SEA",
+    pathSlug: "mct-2026",
+    statusPath: "/draft/mct-2026/status",
+    statsPath: "/stats/mct-2026",
+    tierPath: "/tier/mct-2026",
+    counterBasePath: "/counters/mct-2026",
+    analyzePath: "/draft/mct-2026/analyze",
+    matchupPath: "/draft/mct-2026/matchup"
   },
   mpl_id_s18: {
     id: "mpl_id_s18",
@@ -99,18 +64,6 @@ export const TOURNAMENT_ENGINES: Record<TournamentEngineId, TournamentEngineConf
     counterBasePath: "/counters/mpl-ph-s18",
     analyzePath: "/draft/mpl-ph-s18/analyze",
     matchupPath: "/draft/mpl-ph-s18/matchup"
-  },
-  mct_2026: {
-    id: "mct_2026",
-    label: "MCT SEA 2026",
-    shortLabel: "MCT SEA",
-    pathSlug: "mct-2026",
-    statusPath: "/draft/mct-2026/status",
-    statsPath: "/stats/mct-2026",
-    tierPath: "/tier/mct-2026",
-    counterBasePath: "/counters/mct-2026",
-    analyzePath: "/draft/mct-2026/analyze",
-    matchupPath: "/draft/mct-2026/matchup"
   }
 };
 
@@ -222,6 +175,80 @@ export async function fetchMatchupData(engine: string, body: unknown, signal?: A
       body: JSON.stringify(body),
       signal
     });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchMetaCompositions(
+  engine: string,
+  limit = 5,
+  signal?: AbortSignal
+): Promise<import("@mlbb/shared").MetaCompositionsResponse | null> {
+  const config = tournamentEngineConfig(engine);
+  const slug = config?.pathSlug ?? "community";
+  try {
+    const res = await fetch(
+      apiUrl(`/draft/meta-compositions?engine=${encodeURIComponent(slug)}&limit=${limit}`),
+      { signal }
+    );
+    if (!res.ok) return null;
+    return (await res.json()) as import("@mlbb/shared").MetaCompositionsResponse;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchMetaMovers(signal?: AbortSignal): Promise<{
+  timeframe: string;
+  rankScope: string;
+  rising: Array<{
+    mlid: number;
+    name: string;
+    imageKey: string;
+    rolePrimary: string;
+    lanes: string[];
+    tier: string | null;
+    winRate: number;
+    pickRate: number;
+    banRate: number;
+    winDelta: number;
+    pickDelta: number;
+    banDelta: number;
+  }>;
+  banSurge: Array<{
+    mlid: number;
+    name: string;
+    imageKey: string;
+    rolePrimary: string;
+    lanes: string[];
+    tier: string | null;
+    winRate: number;
+    pickRate: number;
+    banRate: number;
+    winDelta: number;
+    pickDelta: number;
+    banDelta: number;
+  }>;
+  falling: Array<{
+    mlid: number;
+    name: string;
+    imageKey: string;
+    rolePrimary: string;
+    lanes: string[];
+    tier: string | null;
+    winRate: number;
+    pickRate: number;
+    banRate: number;
+    winDelta: number;
+    pickDelta: number;
+    banDelta: number;
+  }>;
+} | null> {
+  try {
+    const res = await fetch(apiUrl("/meta/movers?timeframe=7d&rank=mythic_glory"), { signal });
     if (!res.ok) return null;
     return await res.json();
   } catch {

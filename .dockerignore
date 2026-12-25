@@ -6,6 +6,8 @@ node_modules
 **/node_modules
 .vercel
 **/.vercel
+.svelte-kit
+**/.svelte-kit
 dist
 **/dist
 build

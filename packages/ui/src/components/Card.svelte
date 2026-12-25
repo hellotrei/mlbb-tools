@@ -11,15 +11,16 @@
 
 <style>
   .card {
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
-    background: var(--surface-elevated);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
-    padding: 16px;
+    background: var(--bg-surface);
+    padding: 14px;
   }
 
   h3 {
-    margin: 0 0 12px;
-    font-size: 1rem;
+    margin: 0 0 10px;
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: var(--text-primary);
   }
 </style>

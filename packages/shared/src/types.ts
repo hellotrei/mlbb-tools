@@ -88,3 +88,46 @@ export interface HeroBuildsPayload {
   syncedAt: string | null;
   variants: HeroBuildVariant[];
 }
+
+export type MetaCompPlayStyle =
+  | "early_snowball"
+  | "pick_off"
+  | "late_teamfight"
+  | "sustain_obj"
+  | "siege_poke";
+
+export interface MetaCompositionHeroSlot {
+  mlid: number;
+  name: string;
+  imageKey: string;
+  rolePrimary: string;
+  lane: Lane;
+  tier: Tier | null;
+  winRate: number;
+  pickRate: number;
+  banRate: number;
+}
+
+export interface MetaCompositionItem {
+  rank: number;
+  id: string;
+  playStyle: MetaCompPlayStyle;
+  synergyScore: number;
+  avgWinRate: number;
+  proMatches: number;
+  proWinRate: number | null;
+  proSourceLabel: string;
+  damageSplit: {
+    physical: number;
+    magic: number;
+    mixed: number;
+  };
+  lanes: Record<Lane, MetaCompositionHeroSlot>;
+  heroMlids: number[];
+}
+
+export interface MetaCompositionsResponse {
+  engine: string;
+  generatedAt: string;
+  items: MetaCompositionItem[];
+}

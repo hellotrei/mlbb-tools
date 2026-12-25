@@ -23,8 +23,12 @@ async function fetchWithTimeout(fetcher: typeof fetch, input: string, timeoutMs:
   }
 }
 
-export const load: LayoutLoad = async ({ fetch }) => {
+export const load: LayoutLoad = async ({ fetch, data }) => {
   const heroesRes = await fetchWithTimeout(fetch, apiUrl("/heroes"), HEROES_FETCH_TIMEOUT_MS).catch(() => null);
   const heroesPayload = heroesRes?.ok ? await heroesRes.json().catch(() => null) : null;
-  return { meta: null, heroes: heroesPayload?.items ?? [] };
+  return {
+    meta: null,
+    heroes: heroesPayload?.items ?? [],
+    locale: data?.locale === "en" ? "en" : "id"
+  };
 };

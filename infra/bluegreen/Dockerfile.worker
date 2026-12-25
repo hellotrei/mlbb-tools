@@ -5,7 +5,9 @@ WORKDIR /app
 COPY . .
 
 RUN corepack enable \
-  && pnpm install --frozen-lockfile
+  && pnpm install --frozen-lockfile \
+  && pnpm --filter @mlbb/shared build \
+  && pnpm --filter @mlbb/db build
 
 ENV NODE_ENV=production
 

@@ -1,32 +1,8 @@
+// Active tournament retention policy: max 3 tournaments (evicted legacy sources are
+// hard-deleted after rollup; see handoff draftarenax-engine-retention).
+export const MAX_ACTIVE_TOURNAMENTS = 3;
+
 export const TOURNAMENT_ENGINE_CONFIG = {
-  m7: {
-    engineId: "m7",
-    pages: [
-      "M7_World_Championship/Swiss_Stage",
-      "M7_World_Championship/Knockout_Stage"
-    ] as const
-  },
-  mpl_ph: {
-    engineId: "mpl_ph",
-    pages: [
-      "MPL/Philippines/Season_17/Regular_Season",
-      "MPL/Philippines/Season_17/Playoffs"
-    ] as const
-  },
-  mpl_id: {
-    engineId: "mpl_id",
-    pages: [
-      "MPL/Indonesia/Season_17/Regular_Season",
-      "MPL/Indonesia/Season_17/Playoffs"
-    ] as const
-  },
-  msc_2026: {
-    engineId: "msc_2026",
-    pages: [
-      "MSC/2026/Group_Stage",
-      "MSC/2026/Knockout_Stage"
-    ] as const
-  },
   mpl_id_s18: {
     engineId: "mpl_id_s18",
     pages: [
@@ -45,9 +21,17 @@ export const TOURNAMENT_ENGINE_CONFIG = {
     engineId: "mct_2026",
     pages: [
       "MCT/2026/Southeast_Asia/Group_Stage",
+      "MCT/2026/Southeast_Asia/Last_Chance_Qualifier",
       "MCT/2026/Southeast_Asia/Knockout_Stage"
     ] as const
   }
 } as const;
 
 export type TournamentEngineKey = keyof typeof TOURNAMENT_ENGINE_CONFIG;
+
+const activeKeys = Object.keys(TOURNAMENT_ENGINE_CONFIG);
+if (activeKeys.length > MAX_ACTIVE_TOURNAMENTS) {
+  throw new Error(
+    `TOURNAMENT_ENGINE_CONFIG has ${activeKeys.length} tournaments, exceeds MAX_ACTIVE_TOURNAMENTS=${MAX_ACTIVE_TOURNAMENTS}`
+  );
+}

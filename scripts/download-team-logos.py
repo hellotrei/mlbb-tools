@@ -29,6 +29,19 @@ LOGOS = {
     "ap_bren":            "AP_Bren_allmode.png",
     "tnc_pro_team":       "TNC_Pro_Team_allmode.png",
     "team_falcons_ph":    "Team_Falcons_2022_allmode.png",
+    # MCT SEA 2026
+    "falcon_esports":       "Falcon_Esports_Myanmar_allmode.png",
+    "vigor_apex":           "Vigor_Apex_allmode.png",
+    "team_falcons_academy": "Team_Falcons_Academy_darkmode.png",
+    "saigon_phantom":       "Saigon_Phantom_2020_allmode.png",
+    "tenacity":             "Tenacity_allmode.png",
+    "189_esports":          "189_Esports_allmode.png",
+    "evil_sg":              "EVIL_SG_allmode.png",
+    "3v_esports":           "Veni_Vidi_Vici_(mlbb_team)_allmode.png",
+    "esb_titans":           "ESB_Titans_2026_darkmode.png",
+    "bacon_time":           "Bacon_Time_2022_allmode.png",
+    "bigetron_academy":     "Bigetron_Academy_darkmode.png",
+    "srg_academy":          "Selangor_Red_Giants_2024_allmode.png",
 }
 
 HEADERS = {

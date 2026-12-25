@@ -19,12 +19,14 @@ type TournamentEventListResponse = {
   }>;
 };
 
-export const load: PageLoad = async ({ fetch }) => {
-  const response = await fetch(apiUrl("/events?limit=50"));
+export const load: PageLoad = async ({ fetch, parent }) => {
+  const { heroes } = await parent();
+  const response = await fetch(apiUrl("/events?limit=50")).catch(() => null);
 
-  if (!response.ok) {
+  if (!response?.ok) {
     return {
-      events: []
+      events: [],
+      heroes
     };
   }
 
@@ -32,6 +34,7 @@ export const load: PageLoad = async ({ fetch }) => {
   const items = (payload.items ?? []).filter((event) => event.status === "ongoing" || event.status === "completed");
 
   return {
-    events: items
+    events: items,
+    heroes
   };
 };

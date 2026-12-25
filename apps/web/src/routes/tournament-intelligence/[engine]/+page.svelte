@@ -3,7 +3,7 @@
   import { HeroAvatar } from "@mlbb/ui";
   import { apiUrl } from "$lib/api";
   export let data: {
-    engine: "mpl-id" | "mpl-ph";
+    engine: "mpl-id-s18" | "mpl-ph-s18" | "mct-2026";
     label: string;
     heroes: Array<{ mlid: number; name: string; imageKey: string }>;
     status: {
@@ -62,7 +62,7 @@
     timeLabel: string;
     dateLabel: string;
     status: MatchStatus;
-    format: "Bo1" | "Bo3" | "Bo5";
+    format: "Bo1" | "Bo3" | "Bo5" | "Bo7";
     scoreA: number;
     scoreB: number;
     teamA: { name: string; logo: string; isWinner: boolean };
@@ -139,6 +139,22 @@
     "omega esports": "omega_esports_ph",
     "tnc pro team": "tnc_pro_team",
     "tnc": "tnc_pro_team",
+    // MCT SEA 2026
+    "falcon esports": "falcon_esports",
+    "vigor apex": "vigor_apex",
+    "team falcons academy": "team_falcons_academy",
+    "saigon phantom": "saigon_phantom",
+    "tenacity": "tenacity",
+    "189 esports": "189_esports",
+    "evil": "evil_sg",
+    "evil sg": "evil_sg",
+    "3v esports": "3v_esports",
+    "veni vidi vici": "3v_esports",
+    "esb titans": "esb_titans",
+    "bacon time": "bacon_time",
+    "bigetron academy": "bigetron_academy",
+    "srg academy": "srg_academy",
+    "selangor red giants academy": "srg_academy",
   };
 
   function logoOf(name: string) {
@@ -203,8 +219,9 @@
     return "scheduled";
   }
 
-  function deriveFormat(scoreA: number, scoreB: number): "Bo1" | "Bo3" | "Bo5" {
+  function deriveFormat(scoreA: number, scoreB: number): "Bo1" | "Bo3" | "Bo5" | "Bo7" {
     const best = Math.max(scoreA, scoreB);
+    if (best >= 4) return "Bo7";
     if (best >= 3) return "Bo5";
     if (best >= 2) return "Bo3";
     return "Bo1";
@@ -677,6 +694,11 @@
     <a class="back-link" href="/">← Back to Landing</a>
     <h1>{data.label}</h1>
     <p class="meta-line">Maps: {data.status?.totalMaps ?? 0} · Readiness: {data.status?.readiness ?? "unknown"}</p>
+    {#if data.engine === "mct-2026"}
+      <p class="meta-line">
+        A-Tier · $50,000 USD · Dec 9–13, 2026 (ICT) · Group Stage (Bo1/Bo3), LCQ (Bo1), Knockout (Bo3/Bo5/Bo7) · 4 M8 Slots (Team Falcons Academy visa forfeiture → 5th-place tiebreaker winner Tenacity)
+      </p>
+    {/if}
   </header>
 
   {#if standings.length > 0}

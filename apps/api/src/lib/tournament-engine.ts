@@ -772,9 +772,12 @@ function parseMatchesFromWikitext(
     const rawDate = extractSimpleField(inner, "date");
     const matchDate = rawDate ? toIsoDate(rawDate) : null;
 
+    const rawMatchMvp = extractSimpleField(inner, "mvp");
+    const matchMvps = rawMatchMvp
+      ? rawMatchMvp.split(",").map((entry) => entry.trim()).filter(Boolean)
+      : [];
+
     const winnerValue = extractSimpleField(inner, "winner");
-    const seriesWinner: "team1" | "team2" | null =
-      winnerValue === "1" ? "team1" : winnerValue === "2" ? "team2" : null;
 
     const rawMaps = parseMapsFromMatchInner(inner);
     if (rawMaps.length === 0) continue;
@@ -785,6 +788,7 @@ function parseMatchesFromWikitext(
       const team2Picks = resolveHeroMlids(rawMap.team2Picks, heroesBySlug, unmatched);
       if (team1Picks.length !== 5 || team2Picks.length !== 5) continue;
 
+      const fallbackMvp = matchMvps[games.length] ?? matchMvps[0] ?? null;
       games.push({
         gameNumber: rawMap.gameNumber,
         team1Side: rawMap.team1Side,
@@ -794,7 +798,7 @@ function parseMatchesFromWikitext(
         team1Bans: resolveHeroMlids(rawMap.team1Bans, heroesBySlug, unmatched),
         team2Bans: resolveHeroMlids(rawMap.team2Bans, heroesBySlug, unmatched),
         duration: rawMap.duration,
-        mvp: rawMap.mvp,
+        mvp: rawMap.mvp || fallbackMvp,
         mapName: rawMap.mapName
       });
     }
@@ -803,6 +807,16 @@ function parseMatchesFromWikitext(
 
     const score1 = games.filter((g) => g.winnerTeam === "team1").length;
     const score2 = games.filter((g) => g.winnerTeam === "team2").length;
+    const seriesWinner: "team1" | "team2" | null =
+      score1 > score2
+        ? "team1"
+        : score2 > score1
+          ? "team2"
+          : winnerValue === "1"
+            ? "team1"
+            : winnerValue === "2"
+              ? "team2"
+              : null;
 
     records.push({
       page,
@@ -1049,6 +1063,49 @@ async function buildDataset(pages: readonly string[]): Promise<TournamentDataset
       matches.push(record);
     }
   });
+
+  // Canonicalize case-variant team names across pages (e.g., "189 esports" in Group Stage vs "189 Esports" in Knockout Stage).
+  const ACRONYM_WORDS = new Set(["srg", "esb", "evos", "rrq", "onic", "tnc", "ap", "3v", "navi", "id", "ph", "sg", "my"]);
+  const toDisplayTeamName = (raw: string) =>
+    raw
+      .trim()
+      .split(/\s+/)
+      .map((word) => {
+        const lower = word.toLowerCase();
+        if (ACRONYM_WORDS.has(lower)) return lower.toUpperCase();
+        return word.charAt(0).toUpperCase() + word.slice(1);
+      })
+      .join(" ");
+
+  const canonicalTeamNames = new Map<string, string>();
+  const registerTeamVariant = (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    const existing = canonicalTeamNames.get(key);
+    const upperCount = (s: string) => (s.match(/[A-Z]/g) ?? []).length;
+    if (!existing || upperCount(trimmed) > upperCount(existing)) {
+      canonicalTeamNames.set(key, trimmed);
+    }
+  };
+  for (const m of matches) {
+    registerTeamVariant(m.team1Name);
+    registerTeamVariant(m.team2Name);
+  }
+  for (const [key, value] of canonicalTeamNames.entries()) {
+    if (value === value.toLowerCase()) {
+      canonicalTeamNames.set(key, toDisplayTeamName(value));
+    }
+  }
+  const canonicalizeTeamName = (name: string) => canonicalTeamNames.get(name.trim().toLowerCase()) ?? name.trim();
+  for (const m of matches) {
+    m.team1Name = canonicalizeTeamName(m.team1Name);
+    m.team2Name = canonicalizeTeamName(m.team2Name);
+  }
+  for (const map of maps) {
+    map.teamBlueName = canonicalizeTeamName(map.teamBlueName);
+    map.teamRedName = canonicalizeTeamName(map.teamRedName);
+  }
 
   const heroAgg = new Map<number, HeroAggregate>();
   const directedCounters = new Map<string, CounterPairAggregate>();
@@ -2787,7 +2844,9 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
       const team2Name = match.team2Name;
       const winnerName = match.seriesWinner === "team1" ? team1Name : match.seriesWinner === "team2" ? team2Name : null;
       const loserName = match.seriesWinner === "team1" ? team2Name : match.seriesWinner === "team2" ? team1Name : null;
-      const scoreline = `${match.score1}-${match.score2}`;
+      const winnerScore = match.seriesWinner === "team2" ? match.score2 : match.score1;
+      const loserScore = match.seriesWinner === "team2" ? match.score1 : match.score2;
+      const scoreline = `${winnerScore}-${loserScore}`;
 
       const winnerPicks = match.games.flatMap((g) =>
         g.winnerTeam === "team1" ? g.team1Picks : g.team2Picks
@@ -2880,8 +2939,15 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
       } satisfies TournamentPostmatchItem;
     });
 
+    const methodologyNote =
+      engineId === "mct_2026"
+        ? "Source: Liquipedia MCT SEA 2026 (Group Stage, Last Chance Qualifier & Knockout Stage)."
+        : engineId === "msc_2026"
+          ? "Source: Liquipedia MSC 2026 (Group Stage & Knockout Stage)."
+          : `Source: Liquipedia ${engineId.toUpperCase()} tournament pages. Data covers week 1 through the latest available stage.`;
+
     return {
-      methodologyNote: `Source: Liquipedia ${engineId.toUpperCase()} regular season pages. Data covers week 1 through the latest available week.`,
+      methodologyNote,
       draftLogCoverage: dataset.totalMaps > 0 ? 1 : 0,
       items
     };
