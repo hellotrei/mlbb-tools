@@ -1,6 +1,6 @@
 import { and, asc, desc, eq } from "drizzle-orm";
 import { db, heroes, heroStatsLatest, tierResults, counterMatrix, synergyMatrix, heroRolePool } from "@mlbb/db";
-import type { Tier, TierResultRow, DraftLane } from "@mlbb/shared";
+import type { Tier, TierResultRow, DraftLane, DraftBanIntel, DraftBanIntelCategory } from "@mlbb/shared";
 import {
   analyzeDamageBalance,
   archetypeBoost,
@@ -105,6 +105,7 @@ type AnalyzeResponse = {
   recommendedMetaPicks: RecommendationRow[];
   recommendedCounterPicks: RecommendationRow[];
   notes: string[];
+  banIntel?: DraftBanIntel;
   archetype: { primary: string; confidence: number; secondary: string | null } | null;
   draftProbability: { allyWinProb: number; enemyWinProb: number; confidence: number } | null;
   dataset: {
@@ -934,6 +935,7 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
     enemyMlids: number[];
     allyBans?: number[];
     enemyBans?: number[];
+    fearlessLockedMlids?: number[];
     turnType?: string;
     turnSide?: string;
     draftSide?: string;
@@ -945,6 +947,7 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
     const bannedSet = new Set([
       ...body.allyMlids, ...body.enemyMlids,
       ...(body.allyBans ?? []), ...(body.enemyBans ?? []),
+      ...(body.fearlessLockedMlids ?? []),
     ]);
 
     const [heroCatalog, tierMap, rankStatsMap, rolePoolMap, counterCache, synergyCache, prior] = await Promise.all([
@@ -966,6 +969,10 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
     const sharedRolePoolMap = buildRolePoolMap(rolePoolEntries);
     const actingFeasibility = evaluateDraftFeasibility(actingPicks, sharedRolePoolMap);
     const actingMissingRoles = new Set<string>(actingFeasibility.missingRoles);
+    const opposingFeasibility = evaluateDraftFeasibility(opposingPicks, sharedRolePoolMap);
+    const opposingMissingLanes: DraftLane[] = opposingFeasibility.missingRoles;
+    const opposingMissingSet = new Set<string>(opposingMissingLanes);
+    const isPhase2Ban = actingPicks.length >= 2 || opposingPicks.length >= 2;
     const lockedSingleLanes = new Set<string>();
     for (const mlid of actingPicks) {
       const lanes = rolePoolMap.get(mlid) ?? [];
@@ -1165,12 +1172,23 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
         physicsBonus100;
       const pickScore = Number(Math.max(0, pickRawScore).toFixed(4));
 
+      const fillsEnemyMissingLane = (candLanes.find((l) => opposingMissingSet.has(l)) ?? null) as DraftLane | null;
+      const phase2LaneBoost =
+        isPhase2Ban && opposingMissingSet.size > 0 && opposingMissingSet.size < 5
+          ? fillsEnemyMissingLane !== null
+            ? 16
+            : candLanes.length > 0
+              ? -8
+              : 0
+          : 0;
+
       const banRawScore =
         protectionValue * 34 +
         denyValue * 28 +
         tierScore * 0.30 +
         banRate * 0.25 +
-        winRate * 0.10;
+        winRate * 0.10 +
+        phase2LaneBoost;
       const banScore = Number(banRawScore.toFixed(4));
 
       return {
@@ -1182,6 +1200,7 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
         winRate,
         candLanes,
         fillsLane,
+        fillsEnemyMissingLane,
         damageFix,
         fixesDamageType,
         bestCounter,
@@ -1290,10 +1309,34 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
     }
 
     const recommendedPicks = scored.slice(0, PICK_REC_COUNT).map((row) => makeRec(row, row.pickScore, pickPhase, true));
-    const recommendedBans = [...scored]
-      .sort((a, b) => b.banScore - a.banScore)
+    const sortedBanCandidates = [...scored].sort((a, b) => b.banScore - a.banScore);
+    const recommendedBans = sortedBanCandidates
       .slice(0, BAN_REC_COUNT)
       .map((row) => makeRec(row, row.banScore, "ban", false));
+    const maxBanScore = Math.max(1, sortedBanCandidates[0]?.banScore ?? 1);
+    const banIntel: DraftBanIntel = {
+      phase: isPhase2Ban ? "phase2" : "phase1",
+      enemyMissingLanes: opposingMissingLanes,
+      targets: sortedBanCandidates.slice(0, 5).map((row) => {
+        let category: DraftBanIntelCategory = "meta_threat";
+        if (row.protectsAlly && row.protectsAlly.threatScore >= 0.54) {
+          category = "protect_ally";
+        } else if (row.deniesEnemySynergy && row.deniesEnemySynergy.synergyScore >= 0.54) {
+          category = "break_combo";
+        } else if (isPhase2Ban && row.fillsEnemyMissingLane) {
+          category = "lane_denial";
+        }
+        const rel = clamp01(row.banScore / maxBanScore);
+        return {
+          mlid: row.mlid,
+          denialScore: Math.max(50, Math.min(98, Math.round(56 + rel * 40))),
+          fillsEnemyLane: row.fillsEnemyMissingLane,
+          category,
+          protectsAllyName: row.protectsAlly?.allyName ?? null,
+          breaksComboWithName: row.deniesEnemySynergy?.enemyName ?? null
+        };
+      })
+    };
     const recommendedMetaPicks = [...scored]
       .sort((a, b) => b.metaScore - a.metaScore)
       .slice(0, PICK_REC_COUNT)
@@ -1325,6 +1368,7 @@ export function createCommunityEngine(params?: CommunityEngineParams) {
       recommendedMetaPicks,
       recommendedCounterPicks,
       notes,
+      banIntel,
       archetype: actingArchetype,
       draftProbability: baseWinEval
         ? {

@@ -7,6 +7,7 @@
     buildRolePoolMap,
     DRAFT_LANES,
     evaluateDraftFeasibility,
+    type DraftBanIntel,
     type DraftLane,
     type FullDraftTacticalBrief,
     type MetaCompositionItem
@@ -14,17 +15,32 @@
   import { BadgeTier, HeroAvatar, Skeleton } from "@mlbb/ui";
   import { apiUrl } from "$lib/api";
   import { t } from "$lib/i18n";
-  import { comfortPool } from "$lib/comfort-pool";
+  import { comfortPool, getSquadBadgeForHero, hydrateComfortPool, squadPool } from "$lib/comfort-pool";
   import { getDraftCache, setDraftCache } from "$lib/draft-cache";
   import { engine, type RecommendationEngine } from "$lib/stores/engine";
   import { openHeroSheet } from "$lib/stores/hero-sheet";
   import { compositionsByEngine, ensureMetaCompositions } from "$lib/stores/meta-compositions";
+  import {
+    configureSeries,
+    getAllFearlessLocked,
+    getFearlessLockedForSide,
+    getSeriesWinTarget,
+    hydrateSeriesDraft,
+    recordSeriesGame,
+    resetSeries,
+    seriesDraft,
+    startNewSeries,
+    type FearlessMode,
+    type SeriesFormat
+  } from "$lib/stores/series-draft";
   import { TOURNAMENT_ENGINE_LIST, tournamentEngineConfig } from "$lib/tournament-engines";
   import { scrollLock } from "$lib/scroll-lock";
   import DraftTacticalPanel from "$lib/components/DraftTacticalPanel.svelte";
   import LaneFilterBar from "$lib/components/LaneFilterBar.svelte";
   import MatchupItemCounterPanel from "$lib/components/MatchupItemCounterPanel.svelte";
   import MetaCompsGallery from "$lib/components/MetaCompsGallery.svelte";
+  import Phase2BanPredictorCard from "$lib/components/Phase2BanPredictorCard.svelte";
+  import SquadPoolSheet from "$lib/components/SquadPoolSheet.svelte";
 
   type Hero = {
     mlid: number;
@@ -39,7 +55,7 @@
   type DraftMode = "ranked" | "tournament" | "custom";
   type PickOrder = "first" | "second";
   type TabMode = "sim" | "comps";
-  type RecFilter = "recommended" | "meta" | "counter";
+  type RecFilter = "recommended" | "meta" | "counter" | "squad";
 
   type DraftAction = {
     type: "pick" | "ban";
@@ -66,6 +82,7 @@
     recommendedMetaPicks?: RecommendationRow[];
     recommendedCounterPicks?: RecommendationRow[];
     notes?: string[];
+    banIntel?: DraftBanIntel;
     archetype?: { primary: string; confidence: number; secondary: string | null } | null;
     draftProbability?: { allyWinProb: number; enemyWinProb: number; confidence: number } | null;
   };
@@ -191,6 +208,11 @@
 
   let recFilter: RecFilter = "recommended";
   let poolSheetOpen = false;
+  let squadSheetOpen = false;
+  let showFearlessDrawer = false;
+  let seriesFormat: SeriesFormat = "bo1";
+  let fearlessChoice: FearlessMode = "global";
+  let nextGameSide: PickOrder = "second";
   let poolSearch = "";
   let poolLane = "";
   let shareCopied = false;
@@ -220,7 +242,15 @@
 
   $: allyPicks = allySlotMlids.filter((x): x is number => x !== null);
   $: enemyPicks = enemySlotMlids.filter((x): x is number => x !== null);
-  $: takenSet = new Set<number>([...allyPicks, ...enemyPicks, ...allyBans, ...enemyBans]);
+  $: fearlessMap = getFearlessLockedForSide($seriesDraft, currentAction?.side ?? "ally");
+  $: globalFearlessMap = getAllFearlessLocked($seriesDraft);
+  $: fearlessLockedIds = Array.from(fearlessMap.keys());
+  $: seriesTargetWins = getSeriesWinTarget($seriesDraft.format);
+  $: seriesFinished =
+    $seriesDraft.format !== "bo1" &&
+    ($seriesDraft.allyWins >= seriesTargetWins || $seriesDraft.enemyWins >= seriesTargetWins);
+  $: currentGameNumber = $seriesDraft.games.length + 1;
+  $: takenSet = new Set<number>([...allyPicks, ...enemyPicks, ...allyBans, ...enemyBans, ...fearlessLockedIds]);
 
   $: allyFeas = evaluateDraftFeasibility(allyPicks, rolePoolMap);
   $: enemyFeas = evaluateDraftFeasibility(enemyPicks, rolePoolMap);
@@ -232,6 +262,19 @@
   $: recRows = (() => {
     if (!payload || !currentAction) return [];
     if (currentAction.type === "ban") return payload.recommendedBans ?? [];
+    if (recFilter === "squad") {
+      const merged = [
+        ...(payload.recommendedPicks ?? []),
+        ...(payload.recommendedMetaPicks ?? []),
+        ...(payload.recommendedCounterPicks ?? [])
+      ];
+      const seen = new Set<number>();
+      return merged.filter((r) => {
+        if (seen.has(r.mlid) || !$comfortPool.has(r.mlid)) return false;
+        seen.add(r.mlid);
+        return true;
+      });
+    }
     if (recFilter === "meta") return payload.recommendedMetaPicks ?? payload.recommendedPicks ?? [];
     if (recFilter === "counter") return payload.recommendedCounterPicks ?? payload.recommendedPicks ?? [];
     return payload.recommendedPicks ?? [];
@@ -347,6 +390,10 @@
 
   onMount(() => {
     didMount = true;
+    hydrateComfortPool();
+    hydrateSeriesDraft();
+    seriesFormat = $seriesDraft.format;
+    fearlessChoice = $seriesDraft.fearlessMode === "none" ? "global" : $seriesDraft.fearlessMode;
     void ensureMetaCompositions(engSlug, 5);
     if (!hydratedUrl) {
       hydratedUrl = true;
@@ -359,7 +406,7 @@
   }
 
   $: if (browser && didMount && currentAction) {
-    const key = `${$engine}:${mode}:${allyPickOrder}:${turnIndex}:${actionProgress}:${allyPicks.join(",")}:${enemyPicks.join(",")}:${allyBans.join(",")}:${enemyBans.join(",")}`;
+    const key = `${$engine}:${mode}:${allyPickOrder}:${turnIndex}:${actionProgress}:${allyPicks.join(",")}:${enemyPicks.join(",")}:${allyBans.join(",")}:${enemyBans.join(",")}:f=${fearlessLockedIds.join(",")}`;
     if (key !== lastAnalyzeKey) {
       lastAnalyzeKey = key;
       void runAnalyze();
@@ -389,6 +436,7 @@
       enemyMlids: enemyPicks,
       allyBans,
       enemyBans,
+      fearlessLockedMlids: fearlessLockedIds,
       turnType: currentAction.type,
       turnSide: currentAction.side,
       draftSide: allyPickOrder === "first" ? "blue" : "red"
@@ -477,6 +525,58 @@
     enemyBans = prev.enemyBans;
     matchupRevealed = false;
     lastAnalyzeKey = "";
+  }
+
+  function startDraftOnSide(side: PickOrder) {
+    if ($seriesDraft.games.length === 0 || seriesFinished) {
+      startNewSeries(seriesFormat, seriesFormat === "bo1" ? "none" : fearlessChoice);
+    } else {
+      configureSeries(seriesFormat, seriesFormat === "bo1" ? "none" : fearlessChoice);
+    }
+    allyPickOrder = side;
+    nextGameSide = side === "first" ? "second" : "first";
+    turnIndex = 0;
+    actionProgress = 0;
+    lastAnalyzeKey = "";
+  }
+
+  function finishSeriesGame(winner: "ally" | "enemy") {
+    recordSeriesGame({
+      winner,
+      allySide: allyPickOrder === "first" ? "blue" : "red",
+      allyMlids: [...allyPicks],
+      enemyMlids: [...enemyPicks],
+      allyBans: [...allyBans],
+      enemyBans: [...enemyBans]
+    });
+    const target = getSeriesWinTarget($seriesDraft.format);
+    const done = $seriesDraft.allyWins >= target || $seriesDraft.enemyWins >= target;
+    if (!done) {
+      const nextOrder = nextGameSide;
+      allySlotMlids = [null, null, null, null, null];
+      enemySlotMlids = [null, null, null, null, null];
+      allyBans = [];
+      enemyBans = [];
+      allyLaneMlids = [null, null, null, null, null];
+      enemyLaneMlids = [null, null, null, null, null];
+      history = [];
+      payload = null;
+      matchup = null;
+      matchupRevealed = false;
+      allyPickOrder = nextOrder;
+      nextGameSide = nextOrder === "first" ? "second" : "first";
+      turnIndex = 0;
+      actionProgress = 0;
+      lastAnalyzeKey = "";
+    }
+  }
+
+  function handleResetFullSeries() {
+    resetSeries();
+    seriesFormat = "bo1";
+    fearlessChoice = "global";
+    showFearlessDrawer = false;
+    resetDraft();
   }
 
   function resetDraft() {
@@ -642,12 +742,58 @@
       </div>
 
       <div class="setup-group">
+        <h2>{$t.phase2.stepSeries}</h2>
+        <div class="series-pills">
+          {#each [
+            { id: "bo1", label: $t.phase2.bo1 },
+            { id: "bo3", label: $t.phase2.bo3 },
+            { id: "bo5", label: $t.phase2.bo5 },
+            { id: "bo7", label: $t.phase2.bo7 }
+          ] as sf}
+            <button
+              type="button"
+              class="sp-btn"
+              class:active={seriesFormat === sf.id}
+              on:click={() => (seriesFormat = sf.id as SeriesFormat)}
+            >
+              {sf.label}
+            </button>
+          {/each}
+        </div>
+        {#if seriesFormat !== "bo1"}
+          <div class="fearless-pills">
+            {#each [
+              { id: "global", label: $t.phase2.fearlessGlobal },
+              { id: "team_only", label: $t.phase2.fearlessTeam },
+              { id: "none", label: $t.phase2.fearlessOff }
+            ] as fm}
+              <button
+                type="button"
+                class="fp-btn"
+                class:active={fearlessChoice === fm.id}
+                on:click={() => (fearlessChoice = fm.id as FearlessMode)}
+              >
+                {fm.label}
+              </button>
+            {/each}
+          </div>
+          <p class="fearless-note">
+            {fearlessChoice === "global"
+              ? $t.phase2.fearlessHintGlobal
+              : fearlessChoice === "team_only"
+                ? $t.phase2.fearlessHintTeam
+                : $t.phase2.fearlessHintOff}
+          </p>
+        {/if}
+      </div>
+
+      <div class="setup-group">
         <h2>{$t.draft.stepSide}</h2>
         <div class="side-grid">
           <button
             type="button"
             class="side-btn blue"
-            on:click={() => { allyPickOrder = "first"; turnIndex = 0; actionProgress = 0; }}
+            on:click={() => startDraftOnSide("first")}
           >
             <strong>{$t.draft.blueSide}</strong>
             <span>{$t.draft.blueSideDesc}</span>
@@ -655,13 +801,18 @@
           <button
             type="button"
             class="side-btn red"
-            on:click={() => { allyPickOrder = "second"; turnIndex = 0; actionProgress = 0; }}
+            on:click={() => startDraftOnSide("second")}
           >
             <strong>{$t.draft.redSide}</strong>
             <span>{$t.draft.redSideDesc}</span>
           </button>
         </div>
       </div>
+
+      <button type="button" class="squad-setup-btn" on:click={() => (squadSheetOpen = true)}>
+        <span>★ {$t.phase2.squadTitle}</span>
+        <em>{$comfortPool.size}</em>
+      </button>
     </div>
   {:else if isPostDraft}
     <!-- Phase 2: Post-Draft Lane Tuner & Win Probability -->
@@ -770,10 +921,95 @@
         <DraftTacticalPanel analysis={postTactical.team} />
         <MatchupItemCounterPanel plan={postTactical.itemPlan} />
       {/if}
+
+      {#if $seriesDraft.format !== "bo1"}
+        <section class="series-card">
+          <div class="sc-head">
+            <div>
+              <h3>
+                {$t.phase2.gameLabel} {Math.min(currentGameNumber, Number($seriesDraft.format.slice(2)))} / {$seriesDraft.format.toUpperCase()}
+              </h3>
+              <span class="sc-score">
+                Ally <strong>{$seriesDraft.allyWins}</strong> – <strong>{$seriesDraft.enemyWins}</strong> Enemy
+                · 🔒 {globalFearlessMap.size} {$t.phase2.lockedHeroes}
+              </span>
+            </div>
+            <button type="button" class="hud-btn danger" on:click={handleResetFullSeries}>
+              {$t.phase2.resetSeries}
+            </button>
+          </div>
+
+          {#if seriesFinished}
+            <p class="series-done-msg">
+              {$seriesDraft.allyWins >= seriesTargetWins ? $t.phase2.seriesWon : $t.phase2.seriesLost}
+            </p>
+          {:else}
+            <div class="next-side-row">
+              <span>{$t.phase2.nextSideLabel}:</span>
+              <button type="button" class="ns-pill" class:active={nextGameSide === "first"} on:click={() => (nextGameSide = "first")}>Blue</button>
+              <button type="button" class="ns-pill" class:active={nextGameSide === "second"} on:click={() => (nextGameSide = "second")}>Red</button>
+            </div>
+            <div class="series-actions">
+              <button type="button" class="sa-btn win" on:click={() => finishSeriesGame("ally")}>
+                {$t.phase2.recordWin} → {$t.phase2.nextGameCta} {currentGameNumber + 1}
+              </button>
+              <button type="button" class="sa-btn lose" on:click={() => finishSeriesGame("enemy")}>
+                {$t.phase2.recordLoss} → {$t.phase2.nextGameCta} {currentGameNumber + 1}
+              </button>
+            </div>
+          {/if}
+
+          {#if $seriesDraft.games.length > 0}
+            <div class="series-hist">
+              <span class="sh-lbl">{$t.phase2.seriesHistory}</span>
+              {#each $seriesDraft.games as g (g.gameNumber)}
+                <div class="sh-row">
+                  <span class="sh-num">G{g.gameNumber}</span>
+                  <span class="sh-win" class:enemy={g.winner === "enemy"}>{g.winner === "ally" ? "WIN" : "LOSS"}</span>
+                  <div class="sh-avatars">
+                    {#each g.allyMlids.slice(0, 5) as id (id)}
+                      <HeroAvatar name={heroName(id)} imageKey={heroImage(id)} size={20} />
+                    {/each}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </section>
+      {/if}
     </div>
   {:else if currentAction}
     <!-- Phase 1: Single-Viewport 5v5 Drafting Cockpit -->
     <div class="cockpit">
+      {#if $seriesDraft.format !== "bo1"}
+        <div class="series-bar">
+          <span class="sb-info">
+            <strong>{$t.phase2.gameLabel} {currentGameNumber}/{$seriesDraft.format.toUpperCase()}</strong>
+            · {`${$seriesDraft.allyWins}-${$seriesDraft.enemyWins}`}
+          </span>
+          <button
+            type="button"
+            class="sb-lock-btn"
+            on:click={() => (showFearlessDrawer = !showFearlessDrawer)}
+          >
+            🔒 {globalFearlessMap.size} {$t.phase2.lockedHeroes}
+          </button>
+          <button type="button" class="sb-reset" on:click={handleResetFullSeries}>×</button>
+        </div>
+
+        {#if showFearlessDrawer && globalFearlessMap.size > 0}
+          <div class="fearless-strip">
+            {#each Array.from(globalFearlessMap.entries()) as [id, gNum] (id)}
+              <span class="fl-chip">
+                <HeroAvatar name={heroName(id)} imageKey={heroImage(id)} size={20} />
+                <span>{heroName(id)}</span>
+                <em>G{gNum}</em>
+              </span>
+            {/each}
+          </div>
+        {/if}
+      {/if}
+
       <!-- Slim Turn + Win Prob HUD -->
       <div class="hud-bar">
         <span class="turn-pill" class:enemy={currentAction.side === "enemy"} class:ban={currentAction.type === "ban"}>
@@ -783,6 +1019,9 @@
         </span>
 
         <div class="hud-btns">
+          <button type="button" class="hud-btn" on:click={() => (squadSheetOpen = true)}>
+            ★ {$t.phase2.manageSquad}
+          </button>
           <button type="button" class="hud-btn" on:click={shareDraft}>
             {shareCopied ? "✓" : $t.common.share}
           </button>
@@ -892,6 +1131,16 @@
         </div>
       {/if}
 
+      <!-- Phase 2 Ban Predictor & Denial Intelligence -->
+      {#if currentAction.type === "ban" && payload?.banIntel}
+        <Phase2BanPredictorCard
+          banIntel={payload.banIntel}
+          {heroMap}
+          {takenSet}
+          onBan={applyHeroAction}
+        />
+      {/if}
+
       <!-- AI Recommendation Rail -->
       <div class="rec-section">
         <div class="rec-head">
@@ -907,6 +1156,9 @@
               <button type="button" class:active={recFilter === "counter"} on:click={() => (recFilter = "counter")}>
                 {$t.draft.filterCounter}
               </button>
+              <button type="button" class:active={recFilter === "squad"} on:click={() => (recFilter = "squad")}>
+                ★ {$t.phase2.squadFilter}
+              </button>
             </div>
           {/if}
         </div>
@@ -921,10 +1173,18 @@
             <Skeleton height="64px" />
             <Skeleton height="64px" />
           </div>
+        {:else if recFilter === "squad" && currentAction.type === "pick" && recRows.length === 0}
+          <div class="squad-empty">
+            <p>{$t.phase2.emptySquadHint}</p>
+            <button type="button" class="hud-btn" on:click={() => (squadSheetOpen = true)}>
+              ★ {$t.phase2.squadPoolBtn}
+            </button>
+          </div>
         {:else}
           <div class="rec-list">
             {#each recRows.slice(0, 6) as rec (rec.mlid)}
               {@const h = heroMap.get(rec.mlid)}
+              {@const sqBadge = getSquadBadgeForHero(rec.mlid, $squadPool)}
               {#if h && !takenSet.has(rec.mlid)}
                 <div class="rec-card">
                   <button type="button" class="rec-main" on:click={() => openHeroSheet(rec.mlid, "stats")}>
@@ -933,7 +1193,7 @@
                       <div class="rec-name">
                         <strong>{h.name}</strong>
                         {#if rec.tier}<BadgeTier tier={rec.tier} size="xs" />{/if}
-                        {#if $comfortPool.has(rec.mlid)}<span class="star">★</span>{/if}
+                        {#if sqBadge}<span class="sq-tag">★ {sqBadge.label}</span>{/if}
                       </div>
                       <span class="rec-reason">
                         {rec.reasons?.[0] ?? h.lanes.map((l) => l.toUpperCase()).join(" / ")}
@@ -991,20 +1251,31 @@
       <LaneFilterBar selected={poolLane} onSelect={(l) => (poolLane = l)} />
       <div class="picker-grid">
         {#each filteredPool as h (h.mlid)}
+          {@const lockGame = fearlessMap.get(h.mlid)}
           <button
             type="button"
             class="picker-tile"
+            class:fearless={Boolean(lockGame)}
             disabled={takenSet.has(h.mlid)}
             on:click={() => applyHeroAction(h.mlid)}
           >
             <HeroAvatar name={h.name} imageKey={h.imageKey} size={42} />
             <span>{h.name}</span>
+            {#if lockGame}
+              <i class="lock-tag">🔒 G{lockGame}</i>
+            {/if}
           </button>
         {/each}
       </div>
     </div>
   </div>
 {/if}
+
+<SquadPoolSheet
+  open={squadSheetOpen}
+  heroes={data.heroes}
+  onClose={() => (squadSheetOpen = false)}
+/>
 
 <style>
   .dm-page {
@@ -1804,6 +2075,7 @@
   }
 
   .picker-tile {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -1813,6 +2085,313 @@
     border: 1px solid var(--border-subtle);
     background: var(--bg-surface);
     color: var(--text-primary);
+  }
+
+  .picker-tile.fearless {
+    border-color: rgba(244, 63, 94, 0.4);
+  }
+
+  .lock-tag {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    font-style: normal;
+    font-size: 0.54rem;
+    font-weight: 800;
+    padding: 1px 4px;
+    border-radius: 5px;
+    background: rgba(11, 13, 18, 0.9);
+    color: var(--accent-crimson);
+  }
+
+  /* Phase 2: Series, Fearless & Squad Pool styles */
+  .series-pills {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .fearless-pills {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .sp-btn,
+  .fp-btn {
+    min-height: 36px;
+    border-radius: 10px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font-size: 0.74rem;
+    font-weight: 800;
+  }
+
+  .sp-btn.active,
+  .fp-btn.active {
+    border-color: var(--border-active);
+    background: var(--accent-gold-bg);
+    color: var(--accent-gold);
+  }
+
+  .fearless-note {
+    font-size: 0.7rem;
+    color: var(--text-secondary);
+    line-height: 1.35;
+  }
+
+  .squad-setup-btn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 11px 14px;
+    border-radius: 12px;
+    border: 1px solid rgba(245, 184, 65, 0.3);
+    background: rgba(245, 184, 65, 0.08);
+    color: var(--accent-gold);
+    font-size: 0.8rem;
+    font-weight: 800;
+  }
+
+  .squad-setup-btn em {
+    font-style: normal;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--accent-gold);
+    color: #0b0d12;
+    font-size: 0.68rem;
+  }
+
+  .series-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(245, 184, 65, 0.3);
+    background: rgba(245, 184, 65, 0.08);
+    font-size: 0.72rem;
+    color: var(--text-primary);
+  }
+
+  .sb-info strong {
+    color: var(--accent-gold);
+  }
+
+  .sb-lock-btn {
+    margin-left: auto;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(244, 63, 94, 0.35);
+    background: var(--accent-crimson-bg);
+    color: var(--accent-crimson);
+    font-size: 0.66rem;
+    font-weight: 800;
+  }
+
+  .sb-reset {
+    width: 24px;
+    height: 24px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font-size: 0.9rem;
+    line-height: 1;
+    padding: 0;
+  }
+
+  .fearless-strip {
+    display: flex;
+    gap: 5px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+
+  .fl-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 7px 3px 3px;
+    border-radius: 999px;
+    border: 1px solid rgba(244, 63, 94, 0.3);
+    background: var(--bg-surface);
+    font-size: 0.64rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .fl-chip em {
+    font-style: normal;
+    color: var(--accent-crimson);
+    font-weight: 800;
+  }
+
+  .sq-tag {
+    font-size: 0.56rem;
+    font-weight: 800;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: var(--accent-gold-bg);
+    border: 1px solid rgba(245, 184, 65, 0.32);
+    color: var(--accent-gold);
+    white-space: nowrap;
+  }
+
+  .squad-empty {
+    display: grid;
+    justify-items: center;
+    gap: 8px;
+    padding: 16px;
+    border-radius: 12px;
+    border: 1px dashed var(--border-default);
+    background: var(--bg-surface);
+    text-align: center;
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+  }
+
+  .series-card {
+    display: grid;
+    gap: 10px;
+    padding: 14px;
+    border-radius: var(--radius-lg);
+    border: 1px solid rgba(245, 184, 65, 0.34);
+    background: linear-gradient(155deg, rgba(245, 184, 65, 0.08) 0%, var(--bg-surface) 60%);
+  }
+
+  .sc-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .sc-head h3 {
+    font-family: var(--font-display);
+    font-size: 1.08rem;
+    font-weight: 800;
+    color: var(--text-primary);
+  }
+
+  .sc-score {
+    font-size: 0.72rem;
+    color: var(--text-secondary);
+  }
+
+  .sc-score strong {
+    color: var(--accent-gold);
+  }
+
+  .next-side-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.74rem;
+    color: var(--text-secondary);
+  }
+
+  .ns-pill {
+    min-height: 28px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font-size: 0.7rem;
+    font-weight: 800;
+  }
+
+  .ns-pill.active {
+    border-color: var(--border-active);
+    background: var(--accent-gold-bg);
+    color: var(--accent-gold);
+  }
+
+  .series-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .sa-btn {
+    min-height: 40px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    font-size: 0.74rem;
+    font-weight: 800;
+    padding: 0 10px;
+  }
+
+  .sa-btn.win {
+    background: var(--accent-emerald-bg);
+    border-color: rgba(16, 185, 129, 0.35);
+    color: var(--accent-emerald);
+  }
+
+  .sa-btn.lose {
+    background: var(--accent-crimson-bg);
+    border-color: rgba(244, 63, 94, 0.35);
+    color: var(--accent-crimson);
+  }
+
+  .series-done-msg {
+    text-align: center;
+    font-size: 0.88rem;
+    font-weight: 800;
+    color: var(--accent-gold);
+    padding: 8px 0;
+  }
+
+  .series-hist {
+    display: grid;
+    gap: 5px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .sh-lbl {
+    font-size: 0.62rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+  }
+
+  .sh-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .sh-num {
+    font-size: 0.7rem;
+    font-weight: 800;
+    color: var(--text-secondary);
+    width: 22px;
+  }
+
+  .sh-win {
+    font-size: 0.6rem;
+    font-weight: 800;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--accent-emerald-bg);
+    color: var(--accent-emerald);
+  }
+
+  .sh-win.enemy {
+    background: var(--accent-crimson-bg);
+    color: var(--accent-crimson);
+  }
+
+  .sh-avatars {
+    display: flex;
+    gap: 4px;
   }
 
   .picker-tile:disabled {

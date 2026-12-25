@@ -7,7 +7,7 @@
   import { apiUrl } from "$lib/api";
   import { locale, t } from "$lib/i18n";
   import { buildShortCounterTips, fallbackCounterItems, normalizeRateToPercent } from "$lib/i18n/matchup-tips";
-  import { comfortPool, toggleComfortHero } from "$lib/comfort-pool";
+  import { comfortPool, getLanePoolSet, getSquadBadgeForHero, squadPool, toggleComfortHero } from "$lib/comfort-pool";
   import { engine, type RecommendationEngine } from "$lib/stores/engine";
   import { openHeroSheet } from "$lib/stores/hero-sheet";
   import { fetchStatsData, fetchTierData, tournamentEngineConfig } from "$lib/tournament-engines";
@@ -15,6 +15,7 @@
   import { scrollLock } from "$lib/scroll-lock";
   import LaneFilterBar from "$lib/components/LaneFilterBar.svelte";
   import MatchupItemCounterPanel from "$lib/components/MatchupItemCounterPanel.svelte";
+  import SquadPoolSheet from "$lib/components/SquadPoolSheet.svelte";
 
   type Hero = {
     mlid: number;
@@ -54,6 +55,7 @@
   let selectedEnemyMlids: number[] = [];
   let searchQuery = "";
   let pickerSheetOpen = false;
+  let squadSheetOpen = false;
   let pickerLane = "";
   let pickerSearch = "";
 
@@ -93,7 +95,10 @@
   $: visibleCounters = (() => {
     let list = recommendations;
     if (resultLane) list = list.filter((r) => r.hero.lanes?.includes(resultLane));
-    if (comfortOnly) list = list.filter((r) => $comfortPool.has(r.mlid));
+    if (comfortOnly) {
+      const laneSet = getLanePoolSet(resultLane, $squadPool);
+      list = list.filter((r) => laneSet.has(r.mlid));
+    }
     if (sortMode === "tier") {
       return [...list].sort((a, b) => {
         const diff = (TIER_RANK[b.tier ?? ""] ?? 0) - (TIER_RANK[a.tier ?? ""] ?? 0);
@@ -431,7 +436,12 @@
             class="pill-toggle"
             class:active={comfortOnly}
             on:click={() => (comfortOnly = !comfortOnly)}
-          >★ {$t.common.comfortPool}</button>
+          >★ {$t.phase2.squadFilter}</button>
+          <button
+            type="button"
+            class="pill-toggle"
+            on:click={() => (squadSheetOpen = true)}
+          >{$t.phase2.squadPoolBtn}</button>
           <button
             type="button"
             class="pill-toggle"
@@ -490,6 +500,7 @@
           {@const voteKey = `${primaryEnemy?.mlid ?? 0}:${rec.mlid}`}
           {@const fetchedItems = buildItemsByMlid[rec.mlid] ?? []}
           {@const heroCounterItems = primaryEnemy ? getHeroSpecificItemCounters(primaryEnemy) : fallbackCounterItems(primaryEnemy?.rolePrimary ?? "")}
+          {@const sqBadge = getSquadBadgeForHero(rec.mlid, $squadPool)}
 
           <article class="hard-card" class:first={idx === 0}>
             <div class="hard-head">
@@ -504,6 +515,7 @@
                   <div class="name-line">
                     <strong>{rec.hero.name}</strong>
                     {#if rec.tier}<BadgeTier tier={rec.tier} size="xs" />{/if}
+                    {#if sqBadge}<span class="sq-chip">★ {sqBadge.label}</span>{/if}
                   </div>
                   <span class="lane-line">
                     {rec.hero.lanes.map((l) => l.toUpperCase()).join(" / ")}
@@ -660,6 +672,12 @@
     </div>
   </div>
 {/if}
+
+<SquadPoolSheet
+  open={squadSheetOpen}
+  heroes={data.heroes}
+  onClose={() => (squadSheetOpen = false)}
+/>
 
 <style>
   .counter-page {
@@ -1323,6 +1341,17 @@
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sq-chip {
+    font-size: 0.58rem;
+    font-weight: 800;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--accent-gold-bg);
+    border: 1px solid rgba(245, 184, 65, 0.34);
+    color: var(--accent-gold);
     white-space: nowrap;
   }
 

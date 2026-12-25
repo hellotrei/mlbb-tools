@@ -1,6 +1,6 @@
 import { asc, desc } from "drizzle-orm";
 import { db, heroRolePool, heroes } from "@mlbb/db";
-import type { DraftAnalyzeBody, DraftLane, Tier } from "@mlbb/shared";
+import type { DraftAnalyzeBody, DraftBanIntel, DraftBanIntelCategory, DraftLane, Tier } from "@mlbb/shared";
 import {
   analyzeDamageBalance,
   buildTacticalReasons,
@@ -209,6 +209,7 @@ type AnalyzeResponse = {
   recommendedMetaPicks: RecommendationRow[];
   recommendedCounterPicks: RecommendationRow[];
   notes: string[];
+  banIntel?: DraftBanIntel;
   archetype: { primary: string; confidence: number; secondary: string | null } | null;
   draftProbability: {
     allyWinProb: number;
@@ -2261,13 +2262,18 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
       ...body.allyMlids,
       ...body.enemyMlids,
       ...(body.allyBans ?? []),
-      ...(body.enemyBans ?? [])
+      ...(body.enemyBans ?? []),
+      ...(body.fearlessLockedMlids ?? [])
     ]);
     const actingMlids = body.turnSide === "ally" ? body.allyMlids : body.enemyMlids;
     const opposingMlids = body.turnSide === "ally" ? body.enemyMlids : body.allyMlids;
     const actingDraftSide = body.turnSide === "ally" ? body.draftSide : oppositeDraftSide(body.draftSide);
     const opposingDraftSide = oppositeDraftSide(actingDraftSide);
     const actingCoverage = teamCoverage(dataset, actingMlids);
+    const opposingCoverage = teamCoverage(dataset, opposingMlids);
+    const opposingMissingLanes: DraftLane[] = opposingCoverage.missing;
+    const opposingMissingSet = new Set<string>(opposingMissingLanes);
+    const isPhase2Ban = actingMlids.length >= 2 || opposingMlids.length >= 2;
     const pickNumber = actingMlids.length + 1;
     const pickPhase = currentPickPhase(pickNumber);
     const weights = phaseWeightsForPick(pickNumber);
@@ -2467,13 +2473,23 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
               enemySideValue * 0.06
             )
           : 0;
+        const fillsEnemyMissingLane = (lanes.find((l) => opposingMissingSet.has(l)) ?? null) as DraftLane | null;
+        const phase2LaneBoost =
+          isPhase2Ban && opposingMissingSet.size > 0 && opposingMissingSet.size < 5
+            ? fillsEnemyMissingLane !== null
+              ? 0.12
+              : lanes.length > 0
+                ? -0.06
+                : 0
+            : 0;
         const banScore = clamp01(
           tierNumeric(aggregate.tier) * 0.36 +
           clamp01(aggregate.banRate / 100) * 0.24 +
           banThreat * 0.22 +
           enemySynergyThreat * 0.18 +
           earlyBanBonus +
-          lateBanBonus
+          lateBanBonus +
+          phase2LaneBoost
         );
 
         const bestCounter = resolvedCounters
@@ -2513,6 +2529,7 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
           counterPickScore,
           lanes,
           fillsLane: firstMissingMatch,
+          fillsEnemyMissingLane,
           damageFix,
           fixesDamageType,
           counteredArchetype: archCounter.counteredArchetype,
@@ -2590,9 +2607,10 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
         makePickReasons(row)
       ));
 
-    const sortedBans = scoredRows
+    const sortedBanRows = scoredRows
       .slice()
-      .sort((left, right) => right.banScore - left.banScore)
+      .sort((left, right) => right.banScore - left.banScore);
+    const sortedBans = sortedBanRows
       .map((row) => createRecommendation(
         dataset,
         row.aggregate,
@@ -2607,6 +2625,30 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
           deniesEnemySynergy: row.deniesEnemySynergy
         })
       ));
+    const maxTourBanScore = Math.max(0.01, sortedBanRows[0]?.banScore ?? 1);
+    const banIntel: DraftBanIntel = {
+      phase: isPhase2Ban ? "phase2" : "phase1",
+      enemyMissingLanes: opposingMissingLanes,
+      targets: sortedBanRows.slice(0, 5).map((row) => {
+        let category: DraftBanIntelCategory = "meta_threat";
+        if (row.protectsAlly && row.protectsAlly.threatScore >= 0.54) {
+          category = "protect_ally";
+        } else if (row.deniesEnemySynergy && row.deniesEnemySynergy.synergyScore >= 0.54) {
+          category = "break_combo";
+        } else if (isPhase2Ban && row.fillsEnemyMissingLane) {
+          category = "lane_denial";
+        }
+        const rel = clamp01(row.banScore / maxTourBanScore);
+        return {
+          mlid: row.aggregate.hero.mlid,
+          denialScore: Math.max(50, Math.min(98, Math.round(56 + rel * 40))),
+          fillsEnemyLane: row.fillsEnemyMissingLane,
+          category,
+          protectsAllyName: row.protectsAlly?.allyName ?? null,
+          breaksComboWithName: row.deniesEnemySynergy?.enemyName ?? null
+        };
+      })
+    };
 
     const laneAwareMeta = prioritizeRoleBalance(
       dataset,
@@ -2684,6 +2726,7 @@ export function createTournamentEngine(config: TournamentEngineConfig) {
       recommendedBans,
       recommendedMetaPicks: recommendedMetaPicks.map(attachPreview),
       recommendedCounterPicks: recommendedCounterPicks.map(attachPreview),
+      banIntel,
       notes: [
         ...(degradedReason ? [degradedReason] : []),
         ...(actingDmgBalance.warning ? [actingDmgBalance.warning] : []),

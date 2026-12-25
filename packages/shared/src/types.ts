@@ -131,3 +131,20 @@ export interface MetaCompositionsResponse {
   generatedAt: string;
   items: MetaCompositionItem[];
 }
+
+export type DraftBanIntelCategory = "protect_ally" | "break_combo" | "lane_denial" | "meta_threat";
+
+export interface DraftBanIntelTarget {
+  mlid: number;
+  denialScore: number;
+  fillsEnemyLane: Lane | null;
+  category: DraftBanIntelCategory;
+  protectsAllyName: string | null;
+  breaksComboWithName: string | null;
+}
+
+export interface DraftBanIntel {
+  phase: "phase1" | "phase2";
+  enemyMissingLanes: Lane[];
+  targets: DraftBanIntelTarget[];
+}

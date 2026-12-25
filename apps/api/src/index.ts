@@ -576,7 +576,7 @@ function registerTournamentRoutes(config: TournamentRouteRegistration) {
 
   app.post(`/draft/${slug}/analyze`, zValidator("json", draftAnalyzeBodySchema), async (c) => {
     const body = c.req.valid("json") as DraftAnalyzeBody;
-    const cacheKey = `draft:${slug}:analyze:v2:${stableHash(JSON.stringify(body))}`;
+    const cacheKey = `draft:${slug}:analyze:v3:${stableHash(JSON.stringify(body))}`;
     const cached = await cacheGet(cacheKey);
     if (cached) return c.json(cached as Record<string, unknown>);
 
